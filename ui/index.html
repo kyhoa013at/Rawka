@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Rawka</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo">R</span> Rawka</div>
+    <nav class="modules">
+      <button class="module" disabled title="Sắp có">Thư viện</button>
+      <button class="module active">Chỉnh sửa</button>
+      <button class="module" disabled title="Sắp có">Xuất</button>
+    </nav>
+    <div class="actions">
+      <button id="btn-open" class="primary">Mở ảnh…</button>
+      <button id="btn-export" disabled>Xuất JPEG…</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside class="panel left">
+      <section class="card">
+        <h3>Điều hướng</h3>
+        <canvas id="navigator" width="240" height="160"></canvas>
+      </section>
+      <section class="card">
+        <h3>Thông tin</h3>
+        <dl id="meta" class="meta"><dt>Chưa mở ảnh</dt><dd></dd></dl>
+      </section>
+      <section class="card grow">
+        <h3>Lịch sử</h3>
+        <ol id="history" class="history"></ol>
+      </section>
+    </aside>
+
+    <section class="viewer" id="viewer">
+      <canvas id="canvas"></canvas>
+      <div id="empty" class="empty">
+        <p>Mở một file RAW (CR2, CR3, NEF, ARW, RAF, DNG, …)<br />hoặc kéo thả vào cửa sổ.</p>
+        <button id="btn-open-2" class="primary">Mở ảnh…</button>
+      </div>
+      <div id="busy" class="busy hidden">Đang xử lý…</div>
+      <div class="viewer-tools">
+        <button id="btn-before" title="Giữ để xem ảnh gốc (phím \)">Trước / Sau</button>
+      </div>
+    </section>
+
+    <aside class="panel right">
+      <section class="card">
+        <h3>Histogram</h3>
+        <canvas id="histogram" width="260" height="110"></canvas>
+      </section>
+      <section class="card">
+        <h3>Cơ bản <button id="btn-reset" class="link">Đặt lại</button></h3>
+        <div class="group-label">Cân bằng trắng</div>
+        <div class="slider" data-key="temperature" data-min="-100" data-max="100" data-step="1" data-label="Nhiệt độ" data-class="temp"></div>
+        <div class="slider" data-key="tint" data-min="-100" data-max="100" data-step="1" data-label="Tint" data-class="tint"></div>
+        <div class="group-label">Tông</div>
+        <div class="slider" data-key="exposure" data-min="-5" data-max="5" data-step="0.05" data-label="Phơi sáng" data-unit=" EV"></div>
+        <div class="slider" data-key="contrast" data-min="-100" data-max="100" data-step="1" data-label="Tương phản"></div>
+      </section>
+      <section class="card">
+        <h3>Hiệu chỉnh ống kính</h3>
+        <label class="check"><input type="checkbox" id="lens" /> Bật hiệu chỉnh hồ sơ (Lensfun)</label>
+        <div id="lens-status" class="hint"></div>
+      </section>
+      <section class="card muted">
+        <h3>Sắp có</h3>
+        <div class="hint">Vùng sáng/tối, đường cong, HSL, độ nét, giảm nhiễu, cắt/xoay, hồ sơ DCP, mặt nạ.</div>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="filmstrip">
+    <div id="film" class="film"></div>
+    <div class="status"><span id="status-backend"></span><span id="status-render"></span></div>
+  </footer>
+
+  <script src="main.js"></script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+[package]
+name = "rawka-engine"
+description = "Pipeline xử lý ảnh của Rawka: tham số chỉnh sửa, xem trước GPU (wgpu), xuất file"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = ["lensfun"]
+lensfun = ["rawka-sys/lensfun"]
+
+[dependencies]
+rawka-sys = { workspace = true, default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+wgpu = "30"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
+rayon = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+log = "0.4"

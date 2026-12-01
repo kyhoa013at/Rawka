@@ -1,0 +1,319 @@
+//! Binding FFI thô tới `core/include/rawka_core.h` và một lớp bọc an toàn mỏng.
+//!
+//! API C nhỏ nên được khai báo bằng tay (không cần bindgen/libclang khi build,
+//! giúp build trên Windows đơn giản hơn). Khi đổi header, cập nhật file này.
+
+use std::ffi::{c_char, c_int, CStr, CString};
+use std::fmt;
+
+pub mod ffi {
+    use super::*;
+
+    pub const RK_OK: c_int = 0;
+    pub const RK_ERR_IO: c_int = -1;
+    pub const RK_ERR_UNSUPPORTED: c_int = -2;
+    pub const RK_ERR_DECODE: c_int = -3;
+    pub const RK_ERR_NOMEM: c_int = -4;
+    pub const RK_ERR_ARG: c_int = -5;
+    pub const RK_NO_PROFILE: c_int = 1;
+
+    pub const RK_LENS_DISTORTION: i32 = 1;
+    pub const RK_LENS_TCA: i32 = 2;
+    pub const RK_LENS_VIGNETTING: i32 = 4;
+
+    pub const RK_DEMOSAIC_DEFAULT: i32 = 0;
+    pub const RK_DEMOSAIC_AHD: i32 = 1;
+    pub const RK_DEMOSAIC_DHT: i32 = 2;
+    pub const RK_DEMOSAIC_RCD: i32 = 3;
+
+    #[repr(C)]
+    pub struct rk_image {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct rk_metadata {
+        pub make: [c_char; 64],
+        pub model: [c_char; 64],
+        pub lens: [c_char; 128],
+        pub iso: f32,
+        pub shutter_s: f32,
+        pub aperture: f32,
+        pub focal_mm: f32,
+        pub width: i32,
+        pub height: i32,
+        pub wb_as_shot: [f32; 3],
+        pub cam_to_rec2020: [f32; 9],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct rk_decode_options {
+        pub half_size: i32,
+        pub demosaic: i32,
+    }
+
+    extern "C" {
+        pub fn rk_version() -> *const c_char;
+        pub fn rk_decode_file(
+            path_utf8: *const c_char,
+            opts: *const rk_decode_options,
+            out_image: *mut *mut rk_image,
+            out_meta: *mut rk_metadata,
+            err: *mut c_char,
+            err_len: usize,
+        ) -> c_int;
+        pub fn rk_image_free(img: *mut rk_image);
+        pub fn rk_image_width(img: *const rk_image) -> i32;
+        pub fn rk_image_height(img: *const rk_image) -> i32;
+        pub fn rk_image_data(img: *mut rk_image) -> *mut f32;
+        pub fn rk_lens_correct(
+            rgb: *mut f32,
+            width: i32,
+            height: i32,
+            meta: *const rk_metadata,
+            flags: i32,
+            err: *mut c_char,
+            err_len: usize,
+        ) -> c_int;
+        pub fn rk_has_lensfun() -> c_int;
+        pub fn rk_rec2020_to_srgb8(
+            src: *const f32,
+            dst: *mut u8,
+            pixel_count: usize,
+            err: *mut c_char,
+            err_len: usize,
+        ) -> c_int;
+        pub fn rk_srgb_icc(buf: *mut u8, cap: usize) -> usize;
+    }
+}
+
+/// Lỗi trả về từ lõi C++.
+#[derive(Debug, Clone)]
+pub struct CoreError {
+    pub code: i32,
+    pub message: String,
+}
+
+impl fmt::Display for CoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} (mã {})", self.message, self.code)
+    }
+}
+impl std::error::Error for CoreError {}
+
+struct ErrBuf([c_char; 512]);
+impl ErrBuf {
+    fn new() -> Self {
+        ErrBuf([0; 512])
+    }
+    fn ptr(&mut self) -> *mut c_char {
+        self.0.as_mut_ptr()
+    }
+    fn into_error(self, code: c_int) -> CoreError {
+        // SAFETY: lõi luôn ghi chuỗi kết thúc bằng NUL (buffer khởi tạo toàn 0).
+        let msg = unsafe { CStr::from_ptr(self.0.as_ptr()) }.to_string_lossy().into_owned();
+        CoreError { code, message: if msg.is_empty() { "lỗi không rõ".into() } else { msg } }
+    }
+}
+
+fn cstr_field(buf: &[c_char]) -> String {
+    let bytes: Vec<u8> = buf.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+    String::from_utf8_lossy(&bytes).trim().to_string()
+}
+
+/// Metadata của ảnh RAW (đã chuyển sang kiểu Rust).
+#[derive(Debug, Clone, Default)]
+pub struct Metadata {
+    pub make: String,
+    pub model: String,
+    pub lens: String,
+    pub iso: f32,
+    pub shutter_s: f32,
+    pub aperture: f32,
+    pub focal_mm: f32,
+    pub width: u32,
+    pub height: u32,
+    pub wb_as_shot: [f32; 3],
+    pub cam_to_rec2020: [f32; 9],
+    raw: Option<RawMeta>,
+}
+
+#[derive(Clone, Copy)]
+struct RawMeta(ffi::rk_metadata);
+impl fmt::Debug for RawMeta {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("rk_metadata")
+    }
+}
+
+impl From<ffi::rk_metadata> for Metadata {
+    fn from(m: ffi::rk_metadata) -> Self {
+        Metadata {
+            make: cstr_field(&m.make),
+            model: cstr_field(&m.model),
+            lens: cstr_field(&m.lens),
+            iso: m.iso,
+            shutter_s: m.shutter_s,
+            aperture: m.aperture,
+            focal_mm: m.focal_mm,
+            width: m.width.max(0) as u32,
+            height: m.height.max(0) as u32,
+            wb_as_shot: m.wb_as_shot,
+            cam_to_rec2020: m.cam_to_rec2020,
+            raw: Some(RawMeta(m)),
+        }
+    }
+}
+
+/// Thuật toán demosaic.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Demosaic {
+    #[default]
+    Default,
+    Ahd,
+    Dht,
+    /// Dự kiến: hiện lõi rơi về AHD.
+    Rcd,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DecodeOptions {
+    pub half_size: bool,
+    pub demosaic: Demosaic,
+}
+
+/// Ảnh tuyến tính Rec.2020, RGB float xen kẽ.
+pub struct LinearImage {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<f32>,
+}
+
+impl LinearImage {
+    pub fn pixel_count(&self) -> usize {
+        self.width as usize * self.height as usize
+    }
+}
+
+/// Chuỗi phiên bản lõi và các thư viện.
+pub fn version() -> String {
+    // SAFETY: trả về chuỗi tĩnh kết thúc NUL.
+    unsafe { CStr::from_ptr(ffi::rk_version()) }.to_string_lossy().into_owned()
+}
+
+pub fn has_lensfun() -> bool {
+    unsafe { ffi::rk_has_lensfun() != 0 }
+}
+
+/// Giải mã file RAW.
+pub fn decode_file(path: &str, opts: DecodeOptions) -> Result<(LinearImage, Metadata), CoreError> {
+    let cpath = CString::new(path)
+        .map_err(|_| CoreError { code: ffi::RK_ERR_ARG, message: "đường dẫn chứa NUL".into() })?;
+    let copts = ffi::rk_decode_options {
+        half_size: opts.half_size as i32,
+        demosaic: match opts.demosaic {
+            Demosaic::Default => ffi::RK_DEMOSAIC_DEFAULT,
+            Demosaic::Ahd => ffi::RK_DEMOSAIC_AHD,
+            Demosaic::Dht => ffi::RK_DEMOSAIC_DHT,
+            Demosaic::Rcd => ffi::RK_DEMOSAIC_RCD,
+        },
+    };
+    let mut img: *mut ffi::rk_image = std::ptr::null_mut();
+    // SAFETY: rk_metadata là POD, toàn 0 là hợp lệ.
+    let mut meta: ffi::rk_metadata = unsafe { std::mem::zeroed() };
+    let mut err = ErrBuf::new();
+    let rc = unsafe { ffi::rk_decode_file(cpath.as_ptr(), &copts, &mut img, &mut meta, err.ptr(), 512) };
+    if rc != ffi::RK_OK || img.is_null() {
+        return Err(err.into_error(rc));
+    }
+    // Sao chép sang Vec của Rust rồi giải phóng bộ nhớ phía C++.
+    let image = unsafe {
+        let w = ffi::rk_image_width(img).max(0) as u32;
+        let h = ffi::rk_image_height(img).max(0) as u32;
+        let ptr = ffi::rk_image_data(img);
+        let len = w as usize * h as usize * 3;
+        let data = std::slice::from_raw_parts(ptr, len).to_vec();
+        ffi::rk_image_free(img);
+        LinearImage { width: w, height: h, data }
+    };
+    Ok((image, meta.into()))
+}
+
+/// Kết quả sửa lỗi ống kính.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LensResult {
+    Applied,
+    NoProfile,
+}
+
+/// Sửa lỗi ống kính tại chỗ. `flags` là tổ hợp `ffi::RK_LENS_*`.
+pub fn lens_correct(img: &mut LinearImage, meta: &Metadata, flags: i32) -> Result<LensResult, CoreError> {
+    let raw = match meta.raw {
+        Some(RawMeta(m)) => m,
+        None => return Ok(LensResult::NoProfile),
+    };
+    let mut err = ErrBuf::new();
+    let rc = unsafe {
+        ffi::rk_lens_correct(img.data.as_mut_ptr(), img.width as i32, img.height as i32, &raw, flags, err.ptr(), 512)
+    };
+    match rc {
+        ffi::RK_OK => Ok(LensResult::Applied),
+        ffi::RK_NO_PROFILE => Ok(LensResult::NoProfile),
+        _ => Err(err.into_error(rc)),
+    }
+}
+
+/// Rec.2020 tuyến tính (0..1) -> sRGB 8-bit qua LittleCMS.
+pub fn rec2020_to_srgb8(src: &[f32]) -> Result<Vec<u8>, CoreError> {
+    let n = src.len() / 3;
+    let mut dst = vec![0u8; n * 3];
+    let mut err = ErrBuf::new();
+    let rc = unsafe { ffi::rk_rec2020_to_srgb8(src.as_ptr(), dst.as_mut_ptr(), n, err.ptr(), 512) };
+    if rc != ffi::RK_OK {
+        return Err(err.into_error(rc));
+    }
+    Ok(dst)
+}
+
+/// Hồ sơ ICC sRGB để nhúng vào file xuất.
+pub fn srgb_icc() -> Vec<u8> {
+    let size = unsafe { ffi::rk_srgb_icc(std::ptr::null_mut(), 0) };
+    let mut buf = vec![0u8; size];
+    if size > 0 {
+        unsafe { ffi::rk_srgb_icc(buf.as_mut_ptr(), size) };
+    }
+    buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_mentions_libraw() {
+        assert!(version().contains("LibRaw"));
+    }
+
+    #[test]
+    fn icc_profile_is_valid() {
+        let icc = srgb_icc();
+        assert!(icc.len() > 128);
+        assert_eq!(&icc[36..40], b"acsp");
+    }
+
+    #[test]
+    fn lcms_white_and_black() {
+        let out = rec2020_to_srgb8(&[1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.18, 0.18, 0.18]).unwrap();
+        assert_eq!(&out[0..3], &[255, 255, 255]);
+        assert_eq!(&out[3..6], &[0, 0, 0]);
+        // 18% xám tuyến tính ~ 118 trong sRGB.
+        assert!((out[6] as i32 - 118).abs() <= 2, "{:?}", &out[6..9]);
+    }
+
+    #[test]
+    fn decode_missing_file_errors() {
+        assert!(decode_file("/khong/ton/tai.cr2", DecodeOptions::default()).is_err());
+    }
+}
