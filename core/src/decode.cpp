@@ -1,0 +1,166 @@
+// Giải mã RAW bằng LibRaw -> ảnh float tuyến tính Rec.2020.
+//
+// Pipeline hiện tại (MVP):
+//   LibRaw unpack -> trừ mức đen, cân trắng "as shot", demosaic (AHD/DHT)
+//   -> xuất camera RGB tuyến tính 16-bit (output_color = 0, gamma 1)
+//   -> ma trận màu (camera -> sRGB của LibRaw, rồi sRGB -> Rec.2020) trong float.
+//
+// Làm ma trận màu ở đây (thay vì để LibRaw) giúp không bị cắt gam màu và là chỗ
+// sẽ cắm hồ sơ DNG/DCP (ForwardMatrix, HueSatMap, LookTable) sau này.
+#include "internal.h"
+
+#include <libraw.h>
+
+#include <memory>
+#include <new>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+namespace rawka {
+const char* libraw_version_string() { return LibRaw::version(); }
+} // namespace rawka
+
+using rawka::set_err;
+
+namespace {
+
+int open_utf8(LibRaw& lr, const char* path) {
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
+    if (n <= 0) return LIBRAW_IO_ERROR;
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, w.data(), n);
+    return lr.open_file(w.c_str());
+#else
+    return lr.open_file(path);
+#endif
+}
+
+int map_err(int code) {
+    switch (code) {
+    case LIBRAW_FILE_UNSUPPORTED: return RK_ERR_UNSUPPORTED;
+    case LIBRAW_IO_ERROR: return RK_ERR_IO;
+    case LIBRAW_UNSUFFICIENT_MEMORY: return RK_ERR_NOMEM;
+    default: return RK_ERR_DECODE;
+    }
+}
+
+} // namespace
+
+extern "C" int rk_decode_file(const char* path, const rk_decode_options* opts, rk_image** out_image,
+                              rk_metadata* out_meta, char* err, size_t err_len) {
+    if (!path || !out_image) {
+        set_err(err, err_len, "tham số không hợp lệ");
+        return RK_ERR_ARG;
+    }
+    *out_image = nullptr;
+
+    std::unique_ptr<LibRaw> lr(new (std::nothrow) LibRaw(0));
+    if (!lr) {
+        set_err(err, err_len, "hết bộ nhớ");
+        return RK_ERR_NOMEM;
+    }
+
+    auto& p = lr->imgdata.params;
+    p.output_color = 0;     // camera RGB, tự làm ma trận màu bằng float
+    p.gamm[0] = 1.0;        // tuyến tính
+    p.gamm[1] = 1.0;
+    p.no_auto_bright = 1;
+    p.output_bps = 16;
+    p.use_camera_wb = 1;
+    p.use_camera_matrix = 1;
+    p.highlight = 0;        // cắt vùng cháy (khôi phục vùng sáng: xem ROADMAP)
+    p.half_size = opts && opts->half_size ? 1 : 0;
+    int dm = opts ? opts->demosaic : RK_DEMOSAIC_DEFAULT;
+    p.user_qual = dm == RK_DEMOSAIC_DHT ? 11 : 3; // 3 = AHD; RCD chưa có -> AHD
+
+    int rc = open_utf8(*lr, path);
+    if (rc != LIBRAW_SUCCESS) {
+        set_err(err, err_len, std::string("không mở được file: ") + libraw_strerror(rc));
+        return map_err(rc);
+    }
+    if ((rc = lr->unpack()) != LIBRAW_SUCCESS) {
+        set_err(err, err_len, std::string("unpack lỗi: ") + libraw_strerror(rc));
+        return map_err(rc);
+    }
+    if ((rc = lr->dcraw_process()) != LIBRAW_SUCCESS) {
+        set_err(err, err_len, std::string("xử lý lỗi: ") + libraw_strerror(rc));
+        return map_err(rc);
+    }
+    libraw_processed_image_t* mem = lr->dcraw_make_mem_image(&rc);
+    if (!mem) {
+        set_err(err, err_len, std::string("tạo ảnh lỗi: ") + libraw_strerror(rc));
+        return map_err(rc);
+    }
+    std::unique_ptr<libraw_processed_image_t, void (*)(libraw_processed_image_t*)> mem_guard(
+        mem, [](libraw_processed_image_t* m) { LibRaw::dcraw_clear_mem(m); });
+
+    if (mem->type != LIBRAW_IMAGE_BITMAP || mem->bits != 16 || (mem->colors != 3 && mem->colors != 1)) {
+        set_err(err, err_len, "định dạng ảnh giải mã không được hỗ trợ");
+        return RK_ERR_UNSUPPORTED;
+    }
+
+    // Ma trận camera RGB (đã cân trắng) -> Rec.2020.
+    rawka::Mat3 rgb_cam{};
+    const auto& c = lr->imgdata.color;
+    bool have_matrix = lr->imgdata.idata.colors >= 3;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) rgb_cam.m[i * 3 + j] = have_matrix ? c.rgb_cam[i][j] : (i == j ? 1.0 : 0.0);
+    rawka::Mat3 cam_to_2020 = rawka::kSrgbToRec2020 * rgb_cam;
+
+    std::unique_ptr<rk_image> img(new (std::nothrow) rk_image());
+    if (!img) {
+        set_err(err, err_len, "hết bộ nhớ");
+        return RK_ERR_NOMEM;
+    }
+    img->width = mem->width;
+    img->height = mem->height;
+    const size_t n = static_cast<size_t>(mem->width) * mem->height;
+    try {
+        img->rgb.resize(n * 3);
+    } catch (const std::bad_alloc&) {
+        set_err(err, err_len, "hết bộ nhớ khi cấp phát ảnh");
+        return RK_ERR_NOMEM;
+    }
+
+    const uint16_t* src = reinterpret_cast<const uint16_t*>(mem->data);
+    const float k = 1.0f / 65535.0f;
+    float M[9];
+    for (int i = 0; i < 9; ++i) M[i] = static_cast<float>(cam_to_2020.m[i]);
+    float* dst = img->rgb.data();
+    if (mem->colors == 3) {
+        for (size_t i = 0; i < n; ++i) {
+            float r = src[i * 3] * k, g = src[i * 3 + 1] * k, b = src[i * 3 + 2] * k;
+            dst[i * 3 + 0] = M[0] * r + M[1] * g + M[2] * b;
+            dst[i * 3 + 1] = M[3] * r + M[4] * g + M[5] * b;
+            dst[i * 3 + 2] = M[6] * r + M[7] * g + M[8] * b;
+        }
+    } else {
+        for (size_t i = 0; i < n; ++i) dst[i * 3] = dst[i * 3 + 1] = dst[i * 3 + 2] = src[i] * k;
+    }
+
+    if (out_meta) {
+        std::memset(out_meta, 0, sizeof(*out_meta));
+        const auto& id = lr->imgdata.idata;
+        const auto& o = lr->imgdata.other;
+        rawka::copy_str(out_meta->make, sizeof(out_meta->make), id.make);
+        rawka::copy_str(out_meta->model, sizeof(out_meta->model), id.model);
+        const char* lens = lr->imgdata.lens.Lens;
+        if ((!lens || !lens[0]) && lr->imgdata.lens.makernotes.Lens[0]) lens = lr->imgdata.lens.makernotes.Lens;
+        rawka::copy_str(out_meta->lens, sizeof(out_meta->lens), lens);
+        out_meta->iso = o.iso_speed;
+        out_meta->shutter_s = o.shutter;
+        out_meta->aperture = o.aperture;
+        out_meta->focal_mm = o.focal_len;
+        out_meta->width = img->width;
+        out_meta->height = img->height;
+        float g = c.cam_mul[1] > 0 ? c.cam_mul[1] : 1.0f;
+        for (int i = 0; i < 3; ++i) out_meta->wb_as_shot[i] = c.cam_mul[i] > 0 ? c.cam_mul[i] / g : 1.0f;
+        for (int i = 0; i < 9; ++i) out_meta->cam_to_rec2020[i] = M[i];
+    }
+
+    *out_image = img.release();
+    return RK_OK;
+}

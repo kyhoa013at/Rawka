@@ -1,0 +1,100 @@
+/*
+ * rawka_core.h — C API nhỏ gọn của lõi C++ Rawka.
+ *
+ * Quy ước:
+ *  - Ảnh làm việc là RGB float xen kẽ (R,G,B,R,G,B,...), tuyến tính,
+ *    không gian màu Rec.2020 tuyến tính (D65). 1.0 = điểm bão hoà cảm biến.
+ *  - Hàm trả về 0 khi thành công, số âm khi lỗi; thông điệp lỗi (UTF-8)
+ *    được ghi vào `err` (tối đa `err_len` byte, kể cả ký tự kết thúc).
+ *  - Đường dẫn file là UTF-8 trên mọi nền tảng.
+ *
+ * API này cố ý chỉ dùng kiểu C thuần để binding Rust ổn định
+ * (xem crates/rawka-sys/src/lib.rs).
+ */
+#ifndef RAWKA_CORE_H
+#define RAWKA_CORE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define RK_OK 0
+#define RK_ERR_IO -1
+#define RK_ERR_UNSUPPORTED -2
+#define RK_ERR_DECODE -3
+#define RK_ERR_NOMEM -4
+#define RK_ERR_ARG -5
+#define RK_NO_PROFILE 1 /* Lensfun: không có hồ sơ ống kính (không phải lỗi) */
+
+typedef struct rk_image rk_image; /* opaque, giải phóng bằng rk_image_free */
+
+typedef struct rk_metadata {
+    char make[64];
+    char model[64];
+    char lens[128];
+    float iso;
+    float shutter_s;   /* thời gian phơi sáng, giây */
+    float aperture;    /* số f */
+    float focal_mm;
+    int32_t width;     /* kích thước ảnh sau giải mã (đã xoay) */
+    int32_t height;
+    float wb_as_shot[3];      /* hệ số cân bằng trắng của máy (R,G,B; G=1) */
+    float cam_to_rec2020[9];  /* ma trận camera RGB (đã cân trắng) -> Rec.2020, hàng trước */
+} rk_metadata;
+
+typedef struct rk_decode_options {
+    int32_t half_size;   /* 1 = giải mã nửa kích thước (nhanh, cho xem trước) */
+    int32_t demosaic;    /* 0 = mặc định (AHD), xem RK_DEMOSAIC_* */
+} rk_decode_options;
+
+#define RK_DEMOSAIC_DEFAULT 0
+#define RK_DEMOSAIC_AHD 1
+#define RK_DEMOSAIC_DHT 2
+#define RK_DEMOSAIC_RCD 3   /* dự kiến — hiện rơi về AHD, xem docs/ROADMAP.md */
+
+/* Phiên bản lõi, ví dụ "0.1.0 (LibRaw 0.21.2, lcms 2.14, Lensfun 0.3.4)". */
+const char* rk_version(void);
+
+/* Giải mã file RAW thành ảnh tuyến tính Rec.2020. */
+int rk_decode_file(const char* path_utf8, const rk_decode_options* opts,
+                   rk_image** out_image, rk_metadata* out_meta,
+                   char* err, size_t err_len);
+
+void rk_image_free(rk_image* img);
+int32_t rk_image_width(const rk_image* img);
+int32_t rk_image_height(const rk_image* img);
+/* Con trỏ tới width*height*3 float; thuộc sở hữu của img. */
+float* rk_image_data(rk_image* img);
+
+/*
+ * Sửa lỗi ống kính tại chỗ (méo hình, quang sai màu, tối góc) bằng Lensfun.
+ * flags: tổ hợp RK_LENS_*. Trả về RK_NO_PROFILE nếu không tìm thấy hồ sơ,
+ * RK_ERR_UNSUPPORTED nếu bản build không có Lensfun.
+ */
+#define RK_LENS_DISTORTION 1
+#define RK_LENS_TCA 2
+#define RK_LENS_VIGNETTING 4
+int rk_lens_correct(float* rgb, int32_t width, int32_t height,
+                    const rk_metadata* meta, int32_t flags,
+                    char* err, size_t err_len);
+/* 1 nếu bản build có Lensfun. */
+int rk_has_lensfun(void);
+
+/*
+ * Chuyển Rec.2020 tuyến tính (float, đã tone-map về 0..1) sang sRGB 8-bit
+ * bằng LittleCMS. dst có pixel_count*3 byte.
+ */
+int rk_rec2020_to_srgb8(const float* src, uint8_t* dst, size_t pixel_count,
+                        char* err, size_t err_len);
+
+/* Ghi hồ sơ ICC sRGB vào buf. Trả về số byte cần (gọi với buf=NULL để hỏi kích thước). */
+size_t rk_srgb_icc(uint8_t* buf, size_t cap);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* RAWKA_CORE_H */

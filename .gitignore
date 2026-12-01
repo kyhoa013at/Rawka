@@ -1,0 +1,6 @@
+/target/
+/node_modules/
+/src-tauri/gen/
+*.rawka.json.tmp
+.DS_Store
+Thumbs.db

@@ -1,0 +1,21 @@
+[package]
+name = "rawka-sys"
+description = "Binding FFI tới lõi C++ của Rawka (LibRaw, LittleCMS, Lensfun)"
+version.workspace = true
+edition.workspace = true
+links = "rawka_core"
+build = "build.rs"
+
+[features]
+default = ["lensfun"]
+# Sửa lỗi ống kính. Tắt bằng `--no-default-features` nếu máy không có Lensfun.
+lensfun = []
+
+[build-dependencies]
+cmake = "0.1"
+
+[target.'cfg(not(target_env = "msvc"))'.build-dependencies]
+pkg-config = "0.3"
+
+[target.'cfg(target_env = "msvc")'.build-dependencies]
+vcpkg = "0.2"

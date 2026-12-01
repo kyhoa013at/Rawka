@@ -1,0 +1,25 @@
+[package]
+name = "rawka-app"
+description = "Rawka — trình chỉnh ảnh RAW (ứng dụng desktop Tauri)"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "rawka"
+path = "src/main.rs"
+
+[features]
+default = ["lensfun"]
+lensfun = ["rawka-engine/lensfun"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+rawka-engine = { workspace = true, default-features = false }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde.workspace = true
+serde_json.workspace = true
+log = "0.4"
+env_logger = "0.11"
