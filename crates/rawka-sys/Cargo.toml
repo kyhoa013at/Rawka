@@ -3,6 +3,7 @@ name = "rawka-sys"
 description = "Binding FFI tới lõi C++ của Rawka (LibRaw, LittleCMS, Lensfun)"
 version.workspace = true
 edition.workspace = true
+repository.workspace = true
 links = "rawka_core"
 build = "build.rs"
 

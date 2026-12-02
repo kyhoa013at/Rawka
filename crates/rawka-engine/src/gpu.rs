@@ -47,16 +47,7 @@ impl GpuDevelop {
     }
 
     async fn new_async() -> Option<Self> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                force_fallback_adapter: false,
-                compatible_surface: None,
-                ..Default::default()
-            })
-            .await
-            .ok()?;
+        let adapter = Self::pick_adapter().await?;
         let info = adapter.get_info();
         let mut limits = wgpu::Limits::default();
         let al = adapter.limits();
@@ -96,6 +87,36 @@ impl GpuDevelop {
             loaded: None,
             adapter_name: format!("{} ({:?})", info.name, info.backend),
         })
+    }
+
+    /// Chọn adapter: ưu tiên Vulkan/Metal/DX12 (`Backends::PRIMARY`).
+    ///
+    /// Biến môi trường `WGPU_BACKEND` (vd. `vulkan`, `gl`, `dx12`) ghi đè lựa chọn này.
+    /// Chỉ khi không đặt biến đó và không có backend chính nào thì mới thử OpenGL/GLES.
+    async fn pick_adapter() -> Option<wgpu::Adapter> {
+        let from_env = wgpu::Backends::from_env();
+        let mut attempts = vec![from_env.unwrap_or(wgpu::Backends::PRIMARY)];
+        if from_env.is_none() {
+            attempts.push(wgpu::Backends::GL);
+        }
+        for backends in attempts {
+            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+            desc.backends = backends;
+            let instance = wgpu::Instance::new(desc);
+            let adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    force_fallback_adapter: false,
+                    compatible_surface: None,
+                    ..Default::default()
+                })
+                .await;
+            match adapter {
+                Ok(a) => return Some(a),
+                Err(e) => log::info!("không có adapter cho {backends:?}: {e}"),
+            }
+        }
+        None
     }
 
     /// Tải ảnh xem trước (Rec.2020 tuyến tính, RGB xen kẽ) lên GPU.

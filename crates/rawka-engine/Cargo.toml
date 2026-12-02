@@ -3,6 +3,7 @@ name = "rawka-engine"
 description = "Pipeline xử lý ảnh của Rawka: tham số chỉnh sửa, xem trước GPU (wgpu), xuất file"
 version.workspace = true
 edition.workspace = true
+repository.workspace = true
 
 [features]
 default = ["lensfun"]

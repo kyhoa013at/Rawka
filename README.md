@@ -90,8 +90,13 @@ Cần chung: **Rust** (stable, ≥ 1.80), **CMake** ≥ 3.16, trình biên dịc
 ```bash
 sudo apt install build-essential cmake pkg-config \
   libraw-dev liblcms2-dev liblensfun-dev \
-  libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
+  libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
+  mesa-vulkan-drivers
 ```
+
+`liblensfun-dev` là bắt buộc với bản build mặc định, vì feature `lensfun` được bật sẵn
+(thiếu nó thì `pkg-config` báo không tìm thấy `lensfun`; muốn bỏ thì xem `--no-default-features`
+ở dưới). `mesa-vulkan-drivers` cho phép xem trước bằng Vulkan trên GPU Intel/AMD.
 
 Fedora: `sudo dnf install cmake gcc-c++ LibRaw-devel lcms2-devel lensfun-devel webkit2gtk4.1-devel gtk3-devel librsvg2-devel`.
 Arch: `sudo pacman -S cmake libraw lcms2 lensfun webkit2gtk-4.1 gtk3 librsvg`.
@@ -145,7 +150,12 @@ cargo test -p rawka-sys -p rawka-engine
 Không có Lensfun: `cargo build -p rawka-app --no-default-features`
 (hoặc `npm run dev -- -- --no-default-features`).
 
-Biến môi trường: `RAWKA_CPU=1` buộc xem trước bằng CPU; `RUST_LOG=debug` để xem log chi tiết.
+Biến môi trường:
+
+- `RAWKA_CPU=1`: buộc xem trước bằng CPU.
+- `WGPU_BACKEND=vulkan|metal|dx12|gl`: chọn backend GPU. Mặc định Rawka ưu tiên Vulkan/Metal/DX12
+  và chỉ thử OpenGL khi không có backend nào trong số đó.
+- `RUST_LOG=debug`: xem log chi tiết (mặc định log nội bộ của wgpu bị lọc từ mức warn).
 
 ## Phím tắt
 
@@ -154,6 +164,10 @@ Biến môi trường: `RAWKA_CPU=1` buộc xem trước bằng CPU; `RUST_LOG=d
 | `Ctrl/⌘ + O` | Mở ảnh |
 | `Ctrl/⌘ + Shift + E` | Xuất JPEG |
 | giữ `\` | Xem ảnh trước khi chỉnh |
+| cuộn chuột / pinch | Phóng to, thu nhỏ quanh con trỏ |
+| kéo ảnh | Di chuyển khi đã phóng to |
+| `0` / `1` / `Z` / nhấp đúp ảnh | Vừa khung / 100% / chuyển qua lại |
+| `+` / `-` | Phóng to / thu nhỏ |
 | nhấp đúp thanh trượt | Đặt lại giá trị đó |
 
 ## Giấy phép

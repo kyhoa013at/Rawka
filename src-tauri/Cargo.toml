@@ -3,6 +3,7 @@ name = "rawka-app"
 description = "Rawka — trình chỉnh ảnh RAW (ứng dụng desktop Tauri)"
 version.workspace = true
 edition.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "rawka"
