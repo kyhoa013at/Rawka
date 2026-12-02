@@ -97,8 +97,13 @@ async fn export_jpeg(
     .await
 }
 
+/// Mặc định: log của Rawka ở mức info; log nội bộ của wgpu chỉ từ warn trở lên,
+/// riêng backend GLES/EGL tắt hẳn (driver Mesa báo lỗi vô hại như `eglSwapInterval`).
+/// Ghi đè bằng `RUST_LOG`, ví dụ `RUST_LOG=debug`.
+const DEFAULT_LOG_FILTER: &str = "info,wgpu_core=warn,wgpu_hal=warn,wgpu_hal::gles=off,naga=warn";
+
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(DEFAULT_LOG_FILTER)).init();
     // RAWKA_CPU=1 buộc dùng CPU cho xem trước (khi driver GPU có vấn đề).
     let use_gpu = std::env::var("RAWKA_CPU").map(|v| v != "1").unwrap_or(true);
     let engine: SharedEngine = Arc::new(Mutex::new(Engine::new(use_gpu)));
