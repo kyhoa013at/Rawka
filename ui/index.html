@@ -10,8 +10,8 @@
   <header class="topbar">
     <div class="brand"><span class="logo">R</span> Rawka</div>
     <nav class="modules">
-      <button class="module" disabled title="Sắp có">Thư viện</button>
-      <button class="module active">Chỉnh sửa</button>
+      <button class="module" id="mod-library" title="Thư viện (phím G)">Thư viện</button>
+      <button class="module active" id="mod-develop" title="Chỉnh sửa (phím D)">Chỉnh sửa</button>
       <button class="module" disabled title="Sắp có">Xuất</button>
     </nav>
     <div class="actions">
@@ -175,11 +175,78 @@
     </aside>
   </main>
 
+  <main class="library hidden" id="library">
+    <aside class="panel left">
+      <section class="card">
+        <h3>Thư mục <button id="lib-pick" class="link">Chọn thư mục…</button></h3>
+        <div class="lib-path">
+          <button id="lib-up" title="Thư mục cha (Backspace)">↑</button>
+          <span id="lib-path" class="lib-path-text">Chưa chọn thư mục</span>
+        </div>
+        <ul id="lib-folders" class="lib-folders"></ul>
+      </section>
+      <section class="card">
+        <h3>Gần đây</h3>
+        <ul id="lib-recent" class="lib-folders"></ul>
+      </section>
+    </aside>
+
+    <section class="lib-center">
+      <div class="lib-toolbar">
+        <div class="lib-stars-filter" id="lib-f-stars" title="Lọc theo số sao tối thiểu (nhấp lại để bỏ)"></div>
+        <div class="lib-labels-filter" id="lib-f-labels" title="Lọc theo nhãn màu"></div>
+        <select id="lib-f-edited" title="Lọc theo trạng thái chỉnh sửa">
+          <option value="all">Tất cả</option>
+          <option value="edited">Đã chỉnh</option>
+          <option value="unedited">Chưa chỉnh</option>
+        </select>
+        <input id="lib-f-text" type="text" placeholder="Tìm tên file" spellcheck="false" />
+        <span class="spacer"></span>
+        <select id="lib-sort" title="Sắp xếp">
+          <option value="name">Tên file</option>
+          <option value="date">Ngày chụp</option>
+          <option value="rating">Số sao</option>
+        </select>
+        <input id="lib-size" type="range" min="110" max="360" step="10" value="180" title="Kích thước ô" />
+        <span id="lib-count" class="lib-count"></span>
+      </div>
+      <div id="lib-grid" class="lib-grid" tabindex="0"></div>
+      <div id="lib-empty" class="empty lib-empty">
+        <p>Chọn một thư mục chứa ảnh RAW để xem dạng lưới.</p>
+        <button id="lib-pick-2" class="primary">Chọn thư mục…</button>
+      </div>
+    </section>
+
+    <aside class="panel right">
+      <section class="card">
+        <div class="lib-preview"><img id="lib-preview" alt="" /></div>
+        <div class="lib-rate">
+          <div id="lib-rate-stars" class="lib-stars big"></div>
+          <div id="lib-rate-labels" class="lib-labels"></div>
+        </div>
+        <button id="lib-open" class="primary wide" disabled>Mở trong Chỉnh sửa</button>
+      </section>
+      <section class="card">
+        <h3>Thông tin</h3>
+        <dl id="lib-meta" class="meta"><dt>Chưa chọn ảnh</dt><dd></dd></dl>
+      </section>
+      <section class="card">
+        <h3>Phím tắt</h3>
+        <div class="hint lib-keys">
+          <b>0–5</b> chấm sao · <b>6–9</b> nhãn đỏ, vàng, lục, lam<br />
+          <b>Mũi tên</b> chọn ảnh · <b>Shift/Ctrl + nhấp</b> chọn nhiều · <b>Ctrl+A</b> chọn hết<br />
+          <b>Enter</b> hoặc nhấp đúp: mở chỉnh sửa · <b>G</b> thư viện · <b>D</b> chỉnh sửa
+        </div>
+      </section>
+    </aside>
+  </main>
+
   <footer class="filmstrip">
     <div id="film" class="film"></div>
     <div class="status"><span id="status-backend"></span><span id="status-render"></span></div>
   </footer>
 
   <script src="main.js"></script>
+  <script src="library.js"></script>
 </body>
 </html>

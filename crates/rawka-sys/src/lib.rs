@@ -16,6 +16,11 @@ pub mod ffi {
     pub const RK_ERR_NOMEM: c_int = -4;
     pub const RK_ERR_ARG: c_int = -5;
     pub const RK_NO_PROFILE: c_int = 1;
+    pub const RK_NO_THUMB: c_int = 2;
+
+    pub const RK_THUMB_JPEG: i32 = 1;
+    pub const RK_THUMB_RGB8: i32 = 2;
+    pub const RK_THUMB_GRAY8: i32 = 3;
 
     pub const RK_LENS_DISTORTION: i32 = 1;
     pub const RK_LENS_TCA: i32 = 2;
@@ -47,6 +52,25 @@ pub mod ffi {
         pub height: i32,
         pub wb_as_shot: [f32; 3],
         pub cam_to_rec2020: [f32; 9],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct rk_thumb_info {
+        pub make: [c_char; 64],
+        pub model: [c_char; 64],
+        pub lens: [c_char; 128],
+        pub iso: f32,
+        pub shutter_s: f32,
+        pub aperture: f32,
+        pub focal_mm: f32,
+        pub timestamp: i64,
+        pub width: i32,
+        pub height: i32,
+        pub flip: i32,
+        pub format: i32,
+        pub thumb_width: i32,
+        pub thumb_height: i32,
     }
 
     #[repr(C)]
@@ -126,6 +150,16 @@ pub mod ffi {
             err_len: usize,
         ) -> c_int;
         pub fn rk_srgb_icc(buf: *mut u8, cap: usize) -> usize;
+        pub fn rk_read_thumbnail(
+            path: *const c_char,
+            min_edge: i32,
+            out_data: *mut *mut u8,
+            out_len: *mut usize,
+            info: *mut rk_thumb_info,
+            err: *mut c_char,
+            err_len: usize,
+        ) -> c_int;
+        pub fn rk_buffer_free(buf: *mut u8);
     }
 }
 
@@ -435,6 +469,98 @@ pub fn srgb_icc() -> Vec<u8> {
         unsafe { ffi::rk_srgb_icc(buf.as_mut_ptr(), size) };
     }
     buf
+}
+
+/// Thông tin đọc nhanh từ file RAW cho thư viện ảnh (không giải mã dữ liệu cảm biến).
+#[derive(Debug, Clone, Default)]
+pub struct ThumbInfo {
+    pub make: String,
+    pub model: String,
+    pub lens: String,
+    pub iso: f32,
+    pub shutter_s: f32,
+    pub aperture: f32,
+    pub focal_mm: f32,
+    /// Thời điểm chụp, giây Unix (0 nếu không rõ).
+    pub timestamp: i64,
+    /// Kích thước ảnh RAW (đã xoay theo hướng máy).
+    pub width: u32,
+    pub height: u32,
+    /// Hướng ảnh theo quy ước LibRaw: 0, 3 (180°), 5 (trái 90°), 6 (phải 90°).
+    pub flip: i32,
+}
+
+/// Ảnh xem trước nhúng trong file RAW.
+#[derive(Debug, Clone)]
+pub enum EmbeddedPreview {
+    /// JPEG nguyên bản.
+    Jpeg(Vec<u8>),
+    /// Điểm ảnh 8-bit, `channels` là 1 hoặc 3.
+    Pixels { width: u32, height: u32, channels: u8, data: Vec<u8> },
+}
+
+/// Đọc ảnh xem trước nhúng + metadata. `Ok((info, None))` nếu file không có ảnh nhúng.
+pub fn read_thumbnail(path: &str, min_edge: u32) -> Result<(ThumbInfo, Option<EmbeddedPreview>), CoreError> {
+    let cpath = CString::new(path)
+        .map_err(|_| CoreError { code: ffi::RK_ERR_ARG, message: "đường dẫn chứa NUL".into() })?;
+    let mut data: *mut u8 = std::ptr::null_mut();
+    let mut len = 0usize;
+    // SAFETY: rk_thumb_info là POD, toàn 0 là hợp lệ.
+    let mut raw: ffi::rk_thumb_info = unsafe { std::mem::zeroed() };
+    let mut err = ErrBuf::new();
+    let rc = unsafe {
+        ffi::rk_read_thumbnail(
+            cpath.as_ptr(),
+            min_edge.min(i32::MAX as u32) as i32,
+            &mut data,
+            &mut len,
+            &mut raw,
+            err.ptr(),
+            512,
+        )
+    };
+    let bytes = if data.is_null() {
+        None
+    } else {
+        // SAFETY: lõi cấp phát `len` byte, sao chép rồi trả lại cho lõi giải phóng.
+        let v = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
+        unsafe { ffi::rk_buffer_free(data) };
+        Some(v)
+    };
+    if rc != ffi::RK_OK && rc != ffi::RK_NO_THUMB {
+        return Err(err.into_error(rc));
+    }
+    let info = ThumbInfo {
+        make: cstr_field(&raw.make),
+        model: cstr_field(&raw.model),
+        lens: cstr_field(&raw.lens),
+        iso: raw.iso,
+        shutter_s: raw.shutter_s,
+        aperture: raw.aperture,
+        focal_mm: raw.focal_mm,
+        timestamp: raw.timestamp,
+        width: raw.width.max(0) as u32,
+        height: raw.height.max(0) as u32,
+        flip: raw.flip,
+    };
+    let preview = match (rc, bytes) {
+        (ffi::RK_OK, Some(b)) => match raw.format {
+            ffi::RK_THUMB_JPEG => Some(EmbeddedPreview::Jpeg(b)),
+            ffi::RK_THUMB_RGB8 | ffi::RK_THUMB_GRAY8 => {
+                let (w, h) = (raw.thumb_width.max(0) as u32, raw.thumb_height.max(0) as u32);
+                let channels = if raw.format == ffi::RK_THUMB_RGB8 { 3 } else { 1 };
+                (b.len() >= w as usize * h as usize * channels as usize).then_some(EmbeddedPreview::Pixels {
+                    width: w,
+                    height: h,
+                    channels,
+                    data: b,
+                })
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    Ok((info, preview))
 }
 
 #[cfg(test)]

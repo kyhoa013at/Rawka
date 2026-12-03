@@ -1152,6 +1152,7 @@ $('demosaic').onchange = async (e) => {
 // ---------- Mở / xuất ----------
 async function openPath(path) {
   if (!path) return;
+  if (typeof Library !== 'undefined') Library.setActive(false);
   // Ghi nốt sidecar của ảnh trước khi chuyển ảnh.
   if (state.info) await saveNow();
   setBusy(true, 'Đang giải mã RAW…');
@@ -1236,6 +1237,8 @@ function renderMeta(i) {
 function renderFilm() {
   const film = $('film');
   film.innerHTML = '';
+  // Ảnh mở từ thư viện: filmstrip hiện các ảnh của thư mục (ui/library.js).
+  if (typeof Library !== 'undefined' && Library.renderFilmInto(film, state.info && state.info.path)) return;
   for (const p of state.recent) {
     const d = document.createElement('div');
     d.className = 'thumb' + (state.info && state.info.path === p ? ' active' : '');
@@ -1340,6 +1343,7 @@ async function init() {
   T.event.listen('tauri://drag-drop', (ev) => {
     viewer.classList.remove('drop');
     const p = ev.payload && ev.payload.paths && ev.payload.paths[0];
+    if (p && typeof Library !== 'undefined' && Library.handleDrop(p)) return;
     if (p) openPath(p);
   });
   const startup = await invoke('startup_file').catch(() => null);

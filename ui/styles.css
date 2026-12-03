@@ -187,3 +187,93 @@ select {
   background: #19191b; color: var(--text); border: 1px solid #4a4a50; border-radius: 4px; padding: 5px 8px; font: inherit;
 }
 .preset-groups { display: grid; gap: 3px; font-size: 12px; }
+
+/* ---------- Thư viện ảnh ---------- */
+body.lib-mode { grid-template-rows: 44px 1fr auto; }
+body.lib-mode .film { display: none; }
+.module:hover:not(:disabled) { background: none; color: var(--text); }
+.library { display: grid; grid-template-columns: 260px 1fr 290px; min-height: 0; }
+.lib-path { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }
+.lib-path button { padding: 2px 8px; }
+.lib-path-text { flex: 1; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-folders { list-style: none; margin: 0; padding: 0; font-size: 12px; max-height: 340px; overflow-y: auto; }
+.lib-folders li { display: flex; gap: 6px; padding: 4px 6px; border-radius: 4px; cursor: pointer; }
+.lib-folders li:hover { background: #36363b; }
+.lib-folders li.current { color: var(--accent); }
+.lib-folders li.none { color: var(--muted); cursor: default; background: none; }
+.lib-folders .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-folders .name::before { content: '▸ '; color: var(--muted); }
+.lib-folders .n { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.lib-center { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--viewer); }
+.lib-toolbar {
+  display: flex; gap: 10px; align-items: center; padding: 6px 12px; background: var(--panel);
+  border-bottom: 1px solid var(--line); flex-wrap: wrap;
+}
+.lib-toolbar .spacer { flex: 1; }
+.lib-toolbar input[type=text] {
+  background: #19191b; color: var(--text); border: 1px solid #4a4a50; border-radius: 4px; padding: 4px 8px; font: inherit; width: 150px;
+}
+.lib-toolbar input[type=range] { width: 100px; }
+.lib-count { color: var(--muted); font-size: 12px; min-width: 70px; text-align: right; font-variant-numeric: tabular-nums; }
+.lib-stars-filter, .lib-stars { display: flex; gap: 0; }
+.lib-stars-filter button, .lib-stars button {
+  background: none; border: none; padding: 0 2px; font-size: 15px; color: #55555c; line-height: 1;
+}
+.lib-stars-filter button.on, .lib-stars button.on { color: var(--accent); }
+.lib-stars-filter:hover button, .lib-stars:hover button:not(:disabled) { color: #77777f; }
+.lib-stars-filter button:hover, .lib-stars-filter button:has(~ button:hover),
+.lib-stars button:hover:not(:disabled), .lib-stars button:not(:disabled):has(~ button:hover) { color: #f0c070 !important; background: none; }
+.lib-stars.big button { font-size: 22px; padding: 0 3px; }
+.lib-labels-filter, .lib-labels { display: flex; gap: 5px; align-items: center; }
+.chip {
+  width: 16px; height: 16px; padding: 0; border-radius: 50%; background: var(--c); border: 2px solid transparent; opacity: .45;
+}
+.chip:hover:not(:disabled) { background: var(--c); opacity: .8; }
+.chip.on { opacity: 1; border-color: #fff; }
+.chip.none { background: none; border: 1px dashed #77777f; }
+.chip.none.on { border: 2px solid #fff; }
+.lib-labels .chip { width: 20px; height: 20px; }
+
+.lib-grid {
+  --cell: 180px;
+  flex: 1; overflow-y: auto; padding: 12px; outline: none;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--cell), 1fr)); grid-auto-rows: max-content; gap: 10px; align-content: start;
+}
+.lib-cell {
+  background: #1e1e21; border-radius: 4px; border: 2px solid transparent; cursor: default;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.lib-cell .img { position: relative; aspect-ratio: 1; flex: none; }
+.lib-cell img { position: absolute; inset: 8px; width: calc(100% - 16px); height: calc(100% - 16px); object-fit: contain; filter: drop-shadow(0 1px 4px rgba(0,0,0,.7)); }
+.lib-cell.loading img, .lib-cell.broken img { visibility: hidden; }
+.lib-cell.loading .img { background: radial-gradient(circle, #2a2a2e 0 30%, transparent 31%) center / 40% 40% no-repeat; }
+.lib-cell.broken .img::after { content: 'Không đọc được'; color: var(--muted); font-size: 11px; }
+.lib-cell .cap {
+  display: flex; gap: 6px; align-items: center; padding: 3px 8px 5px; font-size: 11px; color: var(--muted); min-height: 22px;
+}
+.lib-cell .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-cell .stars { color: var(--accent); letter-spacing: -1px; }
+.lib-cell .edited { display: none; color: #9ab; }
+.lib-cell.is-edited .edited { display: inline; }
+.lib-cell .label-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--label); display: none; flex: none; }
+.lib-cell.has-label .label-dot { display: inline-block; }
+.lib-cell.has-label { background: color-mix(in srgb, var(--label) 14%, #1e1e21); }
+.lib-cell:hover { background: #26262a; }
+.lib-cell.has-label:hover { background: color-mix(in srgb, var(--label) 22%, #26262a); }
+.lib-cell.selected { border-color: #77777f; background: #303035; }
+.lib-cell.focus { border-color: var(--accent); }
+.lib-cell.selected .name, .lib-cell.focus .name { color: var(--text); }
+.lib-empty { position: absolute; inset: 44px 0 0 0; display: grid; place-content: center; pointer-events: none; }
+.lib-empty button { pointer-events: auto; }
+
+.lib-preview { aspect-ratio: 3 / 2; background: #19191b; border-radius: 4px; display: grid; place-items: center; overflow: hidden; }
+.lib-preview img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.lib-rate { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin: 10px 0; }
+button.wide { width: 100%; }
+.lib-keys b { color: var(--text); font-weight: 600; }
+
+/* Filmstrip có ảnh (khi mở ảnh từ thư viện). */
+.thumb.has-img { position: relative; padding: 0; min-width: 0; width: 84px; overflow: hidden; }
+.thumb.has-img img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.thumb.has-img .stars { position: absolute; left: 3px; bottom: 1px; font-size: 9px; color: var(--accent); text-shadow: 0 0 2px #000; }

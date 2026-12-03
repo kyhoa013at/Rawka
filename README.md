@@ -10,7 +10,8 @@ trong file sidecar `<tên ảnh>.rawka.json` đặt cạnh file RAW.
 > phơi sáng, tương phản, vùng sáng/tối/trắng/đen, đường cong tông, HSL, histogram trực tiếp
 > có cảnh báo cắt, hiệu chỉnh ống kính (Lensfun, bật/tắt từng phần), cắt/xoay/lật/thẳng ảnh,
 > giảm nhiễu độ sáng/màu, xem trước thời gian thực trên GPU, xem 100% từ ảnh gốc, lịch sử lưu trong
-> sidecar, preset áp cho nhiều ảnh, xuất JPEG sRGB độ phân giải đầy đủ. Xem [docs/ROADMAP.md](docs/ROADMAP.md).
+> sidecar, preset áp cho nhiều ảnh, xuất JPEG sRGB độ phân giải đầy đủ, thư viện ảnh (duyệt thư mục,
+> lưới thumbnail từ ảnh JPEG nhúng, sao, nhãn màu, lọc; phím G/D chuyển Thư viện/Chỉnh sửa). Xem [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Kiến trúc
 

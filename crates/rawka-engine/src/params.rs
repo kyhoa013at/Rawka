@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// v2: thêm lịch sử chỉnh sửa (`history`, `history_index`). Đọc được sidecar v1.
-pub const SIDECAR_VERSION: u32 = 2;
+/// v3: thêm thông tin thư viện (`library`: sao, nhãn màu). Đọc được sidecar v1, v2.
+pub const SIDECAR_VERSION: u32 = 3;
 /// Số bước lịch sử tối đa lưu trong sidecar.
 pub const HISTORY_MAX: usize = 200;
 
@@ -264,6 +265,33 @@ impl EditParams {
     }
 }
 
+/// Nhãn màu (giống Lightroom: phím 6–9 cho đỏ, vàng, lục, lam).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorLabel {
+    Red,
+    Yellow,
+    Green,
+    Blue,
+    Purple,
+}
+
+/// Thông tin thư viện của một ảnh. Không phải tham số chỉnh sửa: không vào lịch sử, không
+/// vào preset, và được giữ nguyên khi ghi tham số.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LibraryMeta {
+    /// Số sao 0..5.
+    pub rating: u8,
+    pub label: Option<ColorLabel>,
+}
+
+impl LibraryMeta {
+    pub fn sanitized(self) -> Self {
+        LibraryMeta { rating: self.rating.min(5), ..self }
+    }
+}
+
 /// Một bước trong lịch sử chỉnh sửa.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoryEntry {
@@ -283,6 +311,9 @@ pub struct Sidecar {
     /// Bước đang chọn trong `history` (các bước sau nó là "làm lại").
     #[serde(default)]
     pub history_index: usize,
+    /// Sao, nhãn màu (v3).
+    #[serde(default)]
+    pub library: LibraryMeta,
 }
 
 impl Sidecar {
@@ -299,7 +330,13 @@ impl Sidecar {
             params,
             history,
             history_index,
+            library: LibraryMeta::default(),
         }
+    }
+
+    pub fn with_library(mut self, library: LibraryMeta) -> Self {
+        self.library = library;
+        self
     }
 }
 
@@ -315,6 +352,7 @@ pub fn load_sidecar_full(raw_path: &Path) -> Option<Sidecar> {
     let text = std::fs::read_to_string(sidecar_path(raw_path)).ok()?;
     let mut sc: Sidecar = serde_json::from_str(&text).ok()?;
     sc.params = sc.params.clone().sanitized();
+    sc.library = sc.library.sanitized();
     Some(sc)
 }
 
@@ -331,20 +369,60 @@ pub fn write_sidecar(raw_path: &Path, sc: &Sidecar) -> std::io::Result<()> {
     std::fs::rename(&tmp, &path)
 }
 
-/// Ghi tham số, giữ nguyên lịch sử đã có trong sidecar.
+/// Ghi tham số, giữ nguyên lịch sử và thông tin thư viện đã có trong sidecar.
 pub fn save_sidecar(raw_path: &Path, params: &EditParams) -> std::io::Result<()> {
-    let (history, idx) = load_sidecar_full(raw_path).map(|s| (s.history, s.history_index)).unwrap_or_default();
-    write_sidecar(raw_path, &Sidecar::new(params.clone(), history, idx))
+    let (history, idx, lib) =
+        load_sidecar_full(raw_path).map(|s| (s.history, s.history_index, s.library)).unwrap_or_default();
+    write_sidecar(raw_path, &Sidecar::new(params.clone(), history, idx).with_library(lib))
 }
 
-/// Ghi tham số kèm lịch sử.
+/// Ghi tham số kèm lịch sử (giữ nguyên thông tin thư viện).
 pub fn save_sidecar_with_history(
     raw_path: &Path,
     params: &EditParams,
     history: Vec<HistoryEntry>,
     history_index: usize,
 ) -> std::io::Result<()> {
-    write_sidecar(raw_path, &Sidecar::new(params.clone(), history, history_index))
+    let lib = load_library_meta(raw_path);
+    write_sidecar(raw_path, &Sidecar::new(params.clone(), history, history_index).with_library(lib))
+}
+
+/// Phần sidecar mà thư viện cần: bỏ qua lịch sử (có thể dài) khi đọc.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SidecarSummary {
+    params: EditParams,
+    library: LibraryMeta,
+}
+
+/// Sao/nhãn màu và tham số của ảnh, đọc nhanh (bỏ qua lịch sử).
+/// `None` nếu chưa có sidecar hoặc sidecar hỏng.
+pub fn load_summary(raw_path: &Path) -> Option<(LibraryMeta, EditParams)> {
+    let text = std::fs::read_to_string(sidecar_path(raw_path)).ok()?;
+    let s = serde_json::from_str::<SidecarSummary>(&text).ok()?;
+    Some((s.library.sanitized(), s.params.sanitized()))
+}
+
+pub fn load_library_meta(raw_path: &Path) -> LibraryMeta {
+    load_summary(raw_path).map(|s| s.0).unwrap_or_default()
+}
+
+/// Ghi sao/nhãn màu, giữ nguyên tham số và lịch sử. Tạo sidecar nếu chưa có.
+pub fn save_library_meta(raw_path: &Path, library: LibraryMeta) -> std::io::Result<()> {
+    let sc = match load_sidecar_full(raw_path) {
+        Some(mut sc) => {
+            sc.library = library.sanitized();
+            sc
+        }
+        None => {
+            if sidecar_path(raw_path).exists() {
+                // Sidecar hỏng hoặc của phiên bản mới hơn: không ghi đè.
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "sidecar không đọc được"));
+            }
+            Sidecar::new(EditParams::default(), Vec::new(), 0).with_library(library.sanitized())
+        }
+    };
+    write_sidecar(raw_path, &sc)
 }
 
 #[cfg(test)]
