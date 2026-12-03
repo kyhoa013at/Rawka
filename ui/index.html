@@ -30,14 +30,40 @@
         <h3>Thông tin</h3>
         <dl id="meta" class="meta"><dt>Chưa mở ảnh</dt><dd></dd></dl>
       </section>
+      <section class="card">
+        <h3>Preset <button id="btn-preset-save" class="link" disabled>+ Lưu preset…</button></h3>
+        <form id="preset-form" class="preset-form hidden">
+          <input id="preset-name" type="text" placeholder="Tên preset" maxlength="80" />
+          <div class="preset-groups">
+            <label class="check"><input type="checkbox" data-group="wb" checked /> Cân bằng trắng</label>
+            <label class="check"><input type="checkbox" data-group="tone" checked /> Tông &amp; màu</label>
+            <label class="check"><input type="checkbox" data-group="detail" checked /> Giảm nhiễu &amp; demosaic</label>
+            <label class="check"><input type="checkbox" data-group="lens" checked /> Ống kính</label>
+            <label class="check"><input type="checkbox" data-group="geometry" /> Cắt &amp; xoay</label>
+          </div>
+          <div class="row-buttons">
+            <button type="submit" class="primary">Lưu</button>
+            <button type="button" id="preset-cancel">Huỷ</button>
+          </div>
+        </form>
+        <ul id="presets" class="presets"></ul>
+        <div class="hint" id="preset-hint">Nhấp tên để áp cho ảnh đang mở; ⧉ để áp cho nhiều file RAW (ghi vào sidecar).</div>
+      </section>
       <section class="card grow">
-        <h3>Lịch sử</h3>
+        <h3>Lịch sử <span class="hint-inline">Ctrl+Z / Ctrl+Shift+Z</span></h3>
         <ol id="history" class="history"></ol>
       </section>
     </aside>
 
     <section class="viewer" id="viewer">
       <canvas id="canvas"></canvas>
+      <canvas id="detail"></canvas>
+      <div id="crop-box" class="crop-box hidden">
+        <div class="thirds"></div>
+        <span class="h nw" data-h="nw"></span><span class="h n" data-h="n"></span><span class="h ne" data-h="ne"></span>
+        <span class="h e" data-h="e"></span><span class="h se" data-h="se"></span><span class="h s" data-h="s"></span>
+        <span class="h sw" data-h="sw"></span><span class="h w" data-h="w"></span>
+      </div>
       <div id="empty" class="empty">
         <p>Mở một file RAW (CR2, CR3, NEF, ARW, RAF, DNG, …)<br />hoặc kéo thả vào cửa sổ.</p>
         <button id="btn-open-2" class="primary">Mở ảnh…</button>
@@ -45,8 +71,9 @@
       <div id="busy" class="busy hidden">Đang xử lý…</div>
       <div class="viewer-tools">
         <button id="btn-fit" title="Vừa khung (phím 0)">Vừa khung</button>
-        <button id="btn-100" title="100% ảnh xem trước (phím 1, hoặc nhấp đúp vào ảnh)">100%</button>
+        <button id="btn-100" title="100% điểm ảnh gốc (phím 1, hoặc nhấp đúp vào ảnh)">100%</button>
         <span id="zoom-label" class="zoom-label"></span>
+        <button id="btn-crop" title="Cắt &amp; xoay (phím R)">Cắt</button>
         <button id="btn-before" title="Giữ để xem ảnh gốc (phím \)">Trước / Sau</button>
       </div>
     </section>
@@ -94,14 +121,56 @@
         </div>
         <div id="hsl-sliders"></div>
       </section>
+      <section class="card" id="crop-card">
+        <h3>Cắt &amp; xoay <button id="btn-crop-reset" class="link">Đặt lại</button></h3>
+        <div class="row-buttons">
+          <select id="crop-aspect" title="Tỉ lệ khung cắt">
+            <option value="free">Tự do</option>
+            <option value="orig">Như ảnh gốc</option>
+            <option value="1">1 : 1</option>
+            <option value="1.25">4 : 5</option>
+            <option value="1.5">2 : 3</option>
+            <option value="1.3333">3 : 4</option>
+            <option value="1.7778">9 : 16</option>
+          </select>
+          <button id="btn-aspect-swap" title="Đổi khung ngang/dọc">⇄</button>
+        </div>
+        <div class="slider" data-key="geometry.angle" data-min="-45" data-max="45" data-step="0.1" data-label="Thẳng ảnh" data-unit="°"></div>
+        <div class="row-buttons">
+          <button id="btn-rot-left" title="Xoay trái 90° (Ctrl+[)">⟲ 90°</button>
+          <button id="btn-rot-right" title="Xoay phải 90° (Ctrl+])">⟳ 90°</button>
+          <button id="btn-flip" title="Lật ngang">⇋ Lật</button>
+          <button id="btn-crop-done" class="primary hidden">Xong</button>
+        </div>
+      </section>
       <section class="card">
         <h3>Hiệu chỉnh ống kính</h3>
         <label class="check"><input type="checkbox" id="lens" /> Bật hiệu chỉnh hồ sơ (Lensfun)</label>
+        <div class="lens-parts">
+          <label class="check"><input type="checkbox" id="lens-distortion" /> Méo hình</label>
+          <label class="check"><input type="checkbox" id="lens-tca" /> Quang sai màu</label>
+          <label class="check"><input type="checkbox" id="lens-vignetting" /> Tối góc</label>
+        </div>
         <div id="lens-status" class="hint"></div>
+      </section>
+      <section class="card">
+        <h3>Chi tiết</h3>
+        <div class="slider" data-key="nr_luma" data-min="0" data-max="100" data-step="1" data-label="Giảm nhiễu"></div>
+        <div class="slider" data-key="nr_chroma" data-min="0" data-max="100" data-step="1" data-label="Giảm nhiễu màu"></div>
+        <label class="field">Demosaic
+          <select id="demosaic" title="Thuật toán dựng màu từ cảm biến Bayer (đổi sẽ giải mã lại ảnh)">
+            <option value="rcd">RCD (khuyên dùng)</option>
+            <option value="ahd">AHD</option>
+            <option value="dcb">DCB</option>
+            <option value="dht">DHT</option>
+            <option value="aahd">AAHD</option>
+          </select>
+        </label>
+        <div class="hint">Giảm nhiễu nhìn rõ nhất ở 100% (phím 1).</div>
       </section>
       <section class="card muted">
         <h3>Sắp có</h3>
-        <div class="hint">Độ nét, giảm nhiễu, cắt/xoay, hồ sơ DCP, mặt nạ.</div>
+        <div class="hint">Độ nét, hồ sơ DCP, mặt nạ.</div>
       </section>
     </aside>
   </main>

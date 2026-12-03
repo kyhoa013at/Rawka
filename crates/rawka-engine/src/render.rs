@@ -1,0 +1,228 @@
+//! Kết xuất tuyến tính theo vùng: giảm nhiễu -> sửa ống kính -> hình học (xoay/cắt) -> lấy mẫu.
+//!
+//! Mọi đường kết xuất (ảnh xem trước, vùng 100%, xuất file theo dải) đều đi qua
+//! `render_linear`, chỉ khác mức phân giải nguồn và vùng đầu ra. Nhờ vậy xem 100% khớp với
+//! file xuất từng điểm ảnh, còn tham số "develop" (cân trắng, tông, màu) áp dụng sau trên
+//! GPU hoặc CPU.
+
+use crate::denoise::{self, NoiseSigma};
+use crate::geometry::GeomMap;
+use crate::params::EditParams;
+use crate::Result;
+use rawka_sys::{has_lensfun, LinearImage, Metadata, Rect};
+use rayon::prelude::*;
+
+/// Một mức phân giải của ảnh nguồn.
+pub struct Level<'a> {
+    pub img: &'a LinearImage,
+    /// Tỉ lệ kích thước gốc / kích thước mức này (1 = ảnh gốc).
+    pub factor: f64,
+    pub noise: NoiseSigma,
+}
+
+/// Vùng cần kết xuất, theo toạ độ đầu ra ở độ phân giải gốc.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Region {
+    /// Góc trên-trái (đơn vị điểm ảnh gốc của ảnh đầu ra).
+    pub x: f64,
+    pub y: f64,
+    /// Kích thước kết quả (điểm ảnh).
+    pub out_w: u32,
+    pub out_h: u32,
+    /// Số điểm ảnh kết quả trên một điểm ảnh gốc (1 = 100%).
+    pub scale: f64,
+}
+
+/// Cờ Lensfun theo tham số (0 = không sửa).
+pub fn lens_flags(p: &EditParams) -> i32 {
+    use rawka_sys::ffi::{RK_LENS_DISTORTION, RK_LENS_TCA, RK_LENS_VIGNETTING};
+    if !p.lens_correction || !has_lensfun() {
+        return 0;
+    }
+    let mut f = 0;
+    if p.lens_distortion {
+        f |= RK_LENS_DISTORTION;
+    }
+    if p.lens_tca {
+        f |= RK_LENS_TCA;
+    }
+    if p.lens_vignetting {
+        f |= RK_LENS_VIGNETTING;
+    }
+    f
+}
+
+fn crop_window(img: &LinearImage, r: Rect) -> Vec<f32> {
+    let w = img.width as usize;
+    let mut out = Vec::with_capacity(r.w as usize * r.h as usize * 3);
+    for y in r.y..r.y + r.h {
+        let start = (y as usize * w + r.x as usize) * 3;
+        out.extend_from_slice(&img.data[start..start + r.w as usize * 3]);
+    }
+    out
+}
+
+fn clamp_rect(r: Rect, w: u32, h: u32) -> Rect {
+    let x0 = r.x.clamp(0, w as i32 - 1);
+    let y0 = r.y.clamp(0, h as i32 - 1);
+    let x1 = (r.x + r.w).clamp(x0 + 1, w as i32);
+    let y1 = (r.y + r.h).clamp(y0 + 1, h as i32);
+    Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+fn expand(r: Rect, m: i32) -> Rect {
+    Rect { x: r.x - m, y: r.y - m, w: r.w + 2 * m, h: r.h + 2 * m }
+}
+
+#[inline]
+fn bilinear(buf: &[f32], w: usize, h: usize, x: f64, y: f64, out: &mut [f32; 3]) {
+    let x = x.clamp(0.0, (w - 1) as f64);
+    let y = y.clamp(0.0, (h - 1) as f64);
+    let (x0, y0) = (x as usize, y as usize);
+    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+    let (fx, fy) = ((x - x0 as f64) as f32, (y - y0 as f64) as f32);
+    let (i00, i10, i01, i11) = ((y0 * w + x0) * 3, (y0 * w + x1) * 3, (y1 * w + x0) * 3, (y1 * w + x1) * 3);
+    for c in 0..3 {
+        let a = buf[i00 + c] + (buf[i10 + c] - buf[i00 + c]) * fx;
+        let b = buf[i01 + c] + (buf[i11 + c] - buf[i01 + c]) * fx;
+        out[c] += a + (b - a) * fy;
+    }
+}
+
+/// Kết xuất vùng `region` ra ảnh tuyến tính Rec.2020 (chưa "develop").
+///
+/// `full_w`/`full_h` là kích thước ảnh gốc (để tính hình học), `level` là mức phân giải dùng
+/// làm nguồn (ảnh gốc hoặc ảnh xem trước thu nhỏ).
+pub fn render_linear(
+    level: &Level,
+    full_w: u32,
+    full_h: u32,
+    meta: &Metadata,
+    p: &EditParams,
+    region: Region,
+) -> Result<LinearImage> {
+    let (lw, lh) = (level.img.width, level.img.height);
+    let gm = GeomMap::new(full_w, full_h, &p.geometry);
+    let f = level.factor;
+    let (ow, oh) = (region.out_w.max(1), region.out_h.max(1));
+
+    // Vùng cần trong không gian ảnh đã sửa ống kính (= toạ độ mức nguồn).
+    let u1 = region.x + ow as f64 / region.scale;
+    let v1 = region.y + oh as f64 / region.scale;
+    let (bx0, by0, bx1, by1) = gm.source_bounds(region.x, region.y, u1, v1);
+    let bbox = clamp_rect(
+        Rect {
+            x: (bx0 / f).floor() as i32 - 2,
+            y: (by0 / f).floor() as i32 - 2,
+            w: ((bx1 - bx0) / f).ceil() as i32 + 5,
+            h: ((by1 - by0) / f).ceil() as i32 + 5,
+        },
+        lw,
+        lh,
+    );
+
+    // Cửa sổ ảnh nguồn cần đọc.
+    let flags = lens_flags(p);
+    let mut lens_win = None;
+    if flags != 0 {
+        lens_win = rawka_sys::lens_source_window(meta, flags, lw, lh, bbox)?;
+    }
+    let nr = p.nr_luma > 0.0 || p.nr_chroma > 0.0;
+    let win = lens_win.unwrap_or(bbox);
+    let win = if nr { clamp_rect(expand(win, denoise::MARGIN), lw, lh) } else { win };
+    let mut buf = crop_window(level.img, win);
+    if nr {
+        denoise::denoise(&mut buf, win.w as usize, win.h as usize, level.noise, p.nr_luma, p.nr_chroma);
+    }
+
+    // Ảnh đã sửa ống kính trên vùng bbox (hoặc chính cửa sổ khi không sửa).
+    let (base, origin) = match lens_win {
+        Some(_) => match rawka_sys::lens_correct_region(&buf, win, lw, lh, meta, flags, bbox)? {
+            Some(v) => (v, bbox),
+            None => (buf, win),
+        },
+        None => (buf, win),
+    };
+    let (bw, bh) = (origin.w as usize, origin.h as usize);
+
+    // Lấy mẫu hình học. Thu nhỏ (ít hơn một điểm đầu ra cho mỗi điểm nguồn) thì siêu lấy mẫu 2×2.
+    let density = region.scale * f; // điểm đầu ra trên một điểm nguồn
+    let ss = if density < 0.75 { 2 } else { 1 };
+    let inv = 1.0 / (ss * ss) as f32;
+    let mut data = vec![0f32; ow as usize * oh as usize * 3];
+    data.par_chunks_mut(ow as usize * 3).enumerate().for_each(|(j, row)| {
+        for i in 0..ow as usize {
+            let mut acc = [0f32; 3];
+            for sy in 0..ss {
+                for sx in 0..ss {
+                    let u = region.x + (i as f64 + (sx as f64 + 0.5) / ss as f64) / region.scale;
+                    let v = region.y + (j as f64 + (sy as f64 + 0.5) / ss as f64) / region.scale;
+                    let (x, y) = gm.to_source(u, v);
+                    // Ngoài ảnh (góc trống khi xoay tinh, thấy trong chế độ cắt): để đen.
+                    if x < -0.5 || y < -0.5 || x > full_w as f64 + 0.5 || y > full_h as f64 + 0.5 {
+                        continue;
+                    }
+                    bilinear(&base, bw, bh, x / f - 0.5 - origin.x as f64, y / f - 0.5 - origin.y as f64, &mut acc);
+                }
+            }
+            row[i * 3..i * 3 + 3].copy_from_slice(&acc.map(|v| v * inv));
+        }
+    });
+    Ok(LinearImage { width: ow, height: oh, data })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::params::{CropRect, Geometry};
+
+    fn gradient(w: u32, h: u32) -> LinearImage {
+        let mut data = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                data.extend_from_slice(&[x as f32, y as f32, 1.0]);
+            }
+        }
+        LinearImage { width: w, height: h, data }
+    }
+
+    fn params(g: Geometry) -> EditParams {
+        EditParams { geometry: g, nr_luma: 0.0, nr_chroma: 0.0, ..Default::default() }
+    }
+
+    #[test]
+    fn identity_region_copies_pixels() {
+        let img = gradient(40, 30);
+        let lvl = Level { img: &img, factor: 1.0, noise: [0.0; 3] };
+        let r = Region { x: 5.0, y: 7.0, out_w: 10, out_h: 4, scale: 1.0 };
+        let out = render_linear(&lvl, 40, 30, &Metadata::default(), &params(Geometry::default()), r).unwrap();
+        assert_eq!((out.width, out.height), (10, 4));
+        assert_eq!(&out.data[0..3], &[5.0, 7.0, 1.0]);
+        assert_eq!(&out.data[(3 * 10 + 9) * 3..(3 * 10 + 9) * 3 + 2], &[14.0, 10.0]);
+    }
+
+    #[test]
+    fn crop_on_downscaled_level_matches_full() {
+        // Mức thu nhỏ 2 lần: điểm ảnh (i) của mức chứa trung bình 2 điểm gốc -> giá trị 2i+0.5.
+        let full = gradient(40, 30);
+        let half = crate::downscale(&full, 20);
+        assert_eq!(half.width, 20);
+        let g = Geometry { crop: CropRect { x: 0.5, y: 0.0, w: 0.5, h: 1.0 }, ..Default::default() };
+        let lvl = Level { img: &half, factor: 2.0, noise: [0.0; 3] };
+        let r = Region { x: 0.0, y: 0.0, out_w: 10, out_h: 15, scale: 0.5 };
+        let out = render_linear(&lvl, 40, 30, &Metadata::default(), &params(g), r).unwrap();
+        // Điểm đầu ra đầu tiên phủ x gốc 20..22 -> trung bình 20.5.
+        assert!((out.data[0] - 20.5).abs() < 1e-4, "{}", out.data[0]);
+    }
+
+    #[test]
+    fn rotate90_region() {
+        let img = gradient(40, 30);
+        let lvl = Level { img: &img, factor: 1.0, noise: [0.0; 3] };
+        let g = Geometry { rotate90: 1, ..Default::default() };
+        let r = Region { x: 0.0, y: 0.0, out_w: 30, out_h: 40, scale: 1.0 };
+        let out = render_linear(&lvl, 40, 30, &Metadata::default(), &params(g), r).unwrap();
+        // Góc trên-trái đầu ra = điểm (0, 29) của nguồn.
+        assert_eq!(&out.data[0..2], &[0.0, 29.0]);
+    }
+}

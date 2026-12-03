@@ -6,12 +6,16 @@
 //! Lệnh nặng (giải mã, xuất file) chạy trên luồng riêng (spawn_blocking) để
 //! không chặn giao diện.
 
-use rawka_engine::{params::EditParams, Engine, LensStatus, OpenInfo};
+use rawka_engine::{
+    params::{EditParams, HistoryEntry},
+    presets::{self, Preset},
+    Engine, LensStatus, OpenInfo, PreviewFrame,
+};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::ipc::Response;
-use tauri::State;
+use tauri::{Manager, State};
 
 type SharedEngine = Arc<Mutex<Engine>>;
 
@@ -48,17 +52,41 @@ async fn open_raw(path: String, engine: State<'_, SharedEngine>) -> Result<OpenI
     blocking(move || lock(&engine)?.open(&PathBuf::from(path)).map_err(|e| e.to_string())).await
 }
 
+fn frame_response(frame: PreviewFrame) -> Response {
+    let mut out = Vec::with_capacity(8 + frame.rgba.len());
+    out.extend_from_slice(&frame.width.to_le_bytes());
+    out.extend_from_slice(&frame.height.to_le_bytes());
+    out.extend_from_slice(&frame.rgba);
+    Response::new(out)
+}
+
 /// Trả về ảnh xem trước dạng nhị phân: [rộng u32 LE][cao u32 LE][RGBA8...].
 #[tauri::command]
 async fn render_preview(params: EditParams, engine: State<'_, SharedEngine>) -> Result<Response, String> {
     let engine = Arc::clone(&engine);
     blocking(move || {
         let frame = lock(&engine)?.render_preview(&params).map_err(|e| e.to_string())?;
-        let mut out = Vec::with_capacity(8 + frame.rgba.len());
-        out.extend_from_slice(&frame.width.to_le_bytes());
-        out.extend_from_slice(&frame.height.to_le_bytes());
-        out.extend_from_slice(&frame.rgba);
-        Ok(Response::new(out))
+        Ok(frame_response(frame))
+    })
+    .await
+}
+
+/// Một vùng của ảnh đầu ra lấy từ ảnh gốc (xem 100%), cùng định dạng với render_preview.
+/// (x, y) theo điểm ảnh gốc của ảnh đầu ra; w, h là kích thước kết quả; scale = điểm kết quả / điểm gốc.
+#[tauri::command]
+async fn render_region(
+    params: EditParams,
+    x: f64,
+    y: f64,
+    w: u32,
+    h: u32,
+    scale: f64,
+    engine: State<'_, SharedEngine>,
+) -> Result<Response, String> {
+    let engine = Arc::clone(&engine);
+    blocking(move || {
+        let frame = lock(&engine)?.render_region(&params, x, y, w, h, scale).map_err(|e| e.to_string())?;
+        Ok(frame_response(frame))
     })
     .await
 }
@@ -75,8 +103,69 @@ async fn lens_status(engine: State<'_, SharedEngine>) -> Result<LensStatus, Stri
 }
 
 #[tauri::command]
-async fn save_params(params: EditParams, engine: State<'_, SharedEngine>) -> Result<(), String> {
-    lock(&engine)?.save_params(&params).map_err(|e| e.to_string())
+async fn save_params(
+    params: EditParams,
+    history: Option<Vec<HistoryEntry>>,
+    history_index: Option<usize>,
+    engine: State<'_, SharedEngine>,
+) -> Result<(), String> {
+    let e = lock(&engine)?;
+    match history {
+        Some(h) => {
+            let idx = history_index.unwrap_or(h.len().saturating_sub(1));
+            e.save_params_with_history(&params, h, idx)
+        }
+        None => e.save_params(&params),
+    }
+    .map_err(|e| e.to_string())
+}
+
+fn presets_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_config_dir().map_err(|e| e.to_string())?.join("presets"))
+}
+
+#[tauri::command]
+fn list_presets(app: tauri::AppHandle) -> Result<Vec<Preset>, String> {
+    Ok(presets::list(&presets_dir(&app)?))
+}
+
+#[tauri::command]
+fn save_preset(
+    name: String,
+    params: serde_json::Map<String, serde_json::Value>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    presets::save(&presets_dir(&app)?, &Preset { name, params }).map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_preset(name: String, app: tauri::AppHandle) -> Result<(), String> {
+    presets::delete(&presets_dir(&app)?, &name).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+struct ApplyResult {
+    applied: usize,
+    /// (đường dẫn, lỗi)
+    failed: Vec<(String, String)>,
+}
+
+/// Áp preset cho nhiều file RAW: chỉ ghi sidecar, không cần giải mã ảnh.
+#[tauri::command]
+async fn apply_preset_to_files(name: String, paths: Vec<String>, app: tauri::AppHandle) -> Result<ApplyResult, String> {
+    let dir = presets_dir(&app)?;
+    blocking(move || {
+        let preset = presets::find(&dir, &name).ok_or_else(|| format!("không có preset \"{name}\""))?;
+        let mut res = ApplyResult { applied: 0, failed: Vec::new() };
+        for p in paths {
+            match presets::apply_to_file(&PathBuf::from(&p), &preset) {
+                Ok(()) => res.applied += 1,
+                Err(e) => res.failed.push((p, e.to_string())),
+            }
+        }
+        Ok(res)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -87,10 +176,14 @@ async fn export_jpeg(
     engine: State<'_, SharedEngine>,
 ) -> Result<u128, String> {
     // Lấy ảnh gốc rồi nhả khoá ngay: xem trước vẫn chạy trong lúc xuất.
-    let (full, meta) = lock(&engine)?.export_source().map_err(|e| e.to_string())?;
+    let engine = Arc::clone(&engine);
+    let src = {
+        let params = params.clone();
+        blocking(move || lock(&engine)?.export_source(&params).map_err(|e| e.to_string())).await?
+    };
     blocking(move || {
         let t = std::time::Instant::now();
-        rawka_engine::export_jpeg(&full, &meta, &params, &PathBuf::from(out_path), quality.unwrap_or(92))
+        rawka_engine::export_jpeg(&src, &params, &PathBuf::from(out_path), quality.unwrap_or(92))
             .map_err(|e| e.to_string())?;
         Ok(t.elapsed().as_millis())
     })
@@ -117,8 +210,13 @@ fn main() {
             startup_file,
             open_raw,
             render_preview,
+            render_region,
             lens_status,
             save_params,
+            list_presets,
+            save_preset,
+            delete_preset,
+            apply_preset_to_files,
             export_jpeg
         ])
         .run(tauri::generate_context!())

@@ -47,13 +47,17 @@ typedef struct rk_metadata {
 
 typedef struct rk_decode_options {
     int32_t half_size;   /* 1 = giải mã nửa kích thước (nhanh, cho xem trước) */
-    int32_t demosaic;    /* 0 = mặc định (AHD), xem RK_DEMOSAIC_* */
+    int32_t demosaic;    /* 0 = mặc định (RCD), xem RK_DEMOSAIC_* */
 } rk_decode_options;
 
-#define RK_DEMOSAIC_DEFAULT 0
+/* Bayer: RCD là thuật toán riêng của Rawka (core/src/demosaic_rcd.cpp), các thuật toán
+ * còn lại của LibRaw. X-Trans (Fujifilm) luôn dùng Markesteijn 3 lượt của LibRaw. */
+#define RK_DEMOSAIC_DEFAULT 0 /* = RCD */
 #define RK_DEMOSAIC_AHD 1
 #define RK_DEMOSAIC_DHT 2
-#define RK_DEMOSAIC_RCD 3   /* dự kiến — hiện rơi về AHD, xem docs/ROADMAP.md */
+#define RK_DEMOSAIC_RCD 3
+#define RK_DEMOSAIC_DCB 4
+#define RK_DEMOSAIC_AAHD 5
 
 /* Phiên bản lõi, ví dụ "0.1.0 (LibRaw 0.21.2, lcms 2.14, Lensfun 0.3.4)". */
 const char* rk_version(void);
@@ -80,6 +84,26 @@ float* rk_image_data(rk_image* img);
 int rk_lens_correct(float* rgb, int32_t width, int32_t height,
                     const rk_metadata* meta, int32_t flags,
                     char* err, size_t err_len);
+/*
+ * Tra hồ sơ ống kính. Ghi tên ống kính khớp trong Lensfun vào `name`.
+ * Trả về RK_OK, RK_NO_PROFILE hoặc RK_ERR_UNSUPPORTED.
+ */
+int rk_lens_find(const rk_metadata* meta, char* name, size_t name_len, char* err, size_t err_len);
+
+/*
+ * Sửa lỗi ống kính theo vùng (dùng cho xem 100% và xuất theo dải).
+ *
+ * Ảnh gốc có kích thước w×h. Vùng đã sửa cần tính là [rx, rx+rw) × [ry, ry+rh).
+ * rk_lens_source_window cho biết cửa sổ ảnh gốc cần đọc: out = {x, y, rộng, cao}, đã kẹp
+ * trong ảnh. rk_lens_correct_region đọc cửa sổ đó (src trỏ tới điểm (sx, sy), kích thước
+ * sw×sh, RGB xen kẽ, có thể đã qua giảm nhiễu) và ghi rw*rh*3 float vào dst.
+ */
+int rk_lens_source_window(const rk_metadata* meta, int32_t flags, int32_t w, int32_t h, int32_t rx, int32_t ry,
+                          int32_t rw, int32_t rh, int32_t* out, char* err, size_t err_len);
+int rk_lens_correct_region(const float* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh, int32_t w, int32_t h,
+                           const rk_metadata* meta, int32_t flags, int32_t rx, int32_t ry, int32_t rw, int32_t rh,
+                           float* dst, char* err, size_t err_len);
+
 /* 1 nếu bản build có Lensfun. */
 int rk_has_lensfun(void);
 
