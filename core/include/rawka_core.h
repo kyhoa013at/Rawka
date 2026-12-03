@@ -47,13 +47,17 @@ typedef struct rk_metadata {
 
 typedef struct rk_decode_options {
     int32_t half_size;   /* 1 = giải mã nửa kích thước (nhanh, cho xem trước) */
-    int32_t demosaic;    /* 0 = mặc định (AHD), xem RK_DEMOSAIC_* */
+    int32_t demosaic;    /* 0 = mặc định (RCD), xem RK_DEMOSAIC_* */
 } rk_decode_options;
 
-#define RK_DEMOSAIC_DEFAULT 0
+/* Bayer: RCD là thuật toán riêng của Rawka (core/src/demosaic_rcd.cpp), các thuật toán
+ * còn lại của LibRaw. X-Trans (Fujifilm) luôn dùng Markesteijn 3 lượt của LibRaw. */
+#define RK_DEMOSAIC_DEFAULT 0 /* = RCD */
 #define RK_DEMOSAIC_AHD 1
 #define RK_DEMOSAIC_DHT 2
-#define RK_DEMOSAIC_RCD 3   /* dự kiến — hiện rơi về AHD, xem docs/ROADMAP.md */
+#define RK_DEMOSAIC_RCD 3
+#define RK_DEMOSAIC_DCB 4
+#define RK_DEMOSAIC_AAHD 5
 
 /* Phiên bản lõi, ví dụ "0.1.0 (LibRaw 0.21.2, lcms 2.14, Lensfun 0.3.4)". */
 const char* rk_version(void);

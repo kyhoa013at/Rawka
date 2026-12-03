@@ -48,12 +48,15 @@ endif()
 
 set(RAWKA_SOURCES
   src/decode.cpp
+  src/demosaic_rcd.cpp
   src/color.cpp
   src/lens.cpp
   src/util.cpp
 )
 
 add_library(rawka_core STATIC ${RAWKA_SOURCES})
+find_package(Threads REQUIRED)
+target_link_libraries(rawka_core PRIVATE Threads::Threads)
 target_include_directories(rawka_core PUBLIC include PRIVATE ${LIBRAW_INCLUDE_DIRS} ${LCMS2_INCLUDE_DIRS})
 
 if(RAWKA_WITH_LENSFUN)

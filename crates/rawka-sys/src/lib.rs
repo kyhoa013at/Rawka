@@ -25,6 +25,8 @@ pub mod ffi {
     pub const RK_DEMOSAIC_AHD: i32 = 1;
     pub const RK_DEMOSAIC_DHT: i32 = 2;
     pub const RK_DEMOSAIC_RCD: i32 = 3;
+    pub const RK_DEMOSAIC_DCB: i32 = 4;
+    pub const RK_DEMOSAIC_AAHD: i32 = 5;
 
     #[repr(C)]
     pub struct rk_image {
@@ -167,15 +169,18 @@ impl From<ffi::rk_metadata> for Metadata {
     }
 }
 
-/// Thuật toán demosaic.
+/// Thuật toán demosaic (cảm biến Bayer; X-Trans luôn dùng Markesteijn 3 lượt).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Demosaic {
+    /// Mặc định của lõi (= RCD).
     #[default]
     Default,
+    /// Ratio Corrected Demosaicing, cài đặt riêng của Rawka: ít viền màu, ít răng cưa.
+    Rcd,
     Ahd,
     Dht,
-    /// Dự kiến: hiện lõi rơi về AHD.
-    Rcd,
+    Dcb,
+    Aahd,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -218,6 +223,8 @@ pub fn decode_file(path: &str, opts: DecodeOptions) -> Result<(LinearImage, Meta
             Demosaic::Ahd => ffi::RK_DEMOSAIC_AHD,
             Demosaic::Dht => ffi::RK_DEMOSAIC_DHT,
             Demosaic::Rcd => ffi::RK_DEMOSAIC_RCD,
+            Demosaic::Dcb => ffi::RK_DEMOSAIC_DCB,
+            Demosaic::Aahd => ffi::RK_DEMOSAIC_AAHD,
         },
     };
     let mut img: *mut ffi::rk_image = std::ptr::null_mut();

@@ -1,13 +1,15 @@
 // Giải mã RAW bằng LibRaw -> ảnh float tuyến tính Rec.2020.
 //
 // Pipeline hiện tại (MVP):
-//   LibRaw unpack -> trừ mức đen, cân trắng "as shot", demosaic (AHD/DHT)
+//   LibRaw unpack -> trừ mức đen, cân trắng "as shot", demosaic (RCD của Rawka
+//   qua callback interpolate_bayer, hoặc AHD/DHT/DCB/AAHD của LibRaw)
 //   -> xuất camera RGB tuyến tính 16-bit (output_color = 0, gamma 1)
 //   -> ma trận màu (camera -> sRGB của LibRaw, rồi sRGB -> Rec.2020) trong float.
 //
 // Làm ma trận màu ở đây (thay vì để LibRaw) giúp không bị cắt gam màu và là chỗ
 // sẽ cắm hồ sơ DNG/DCP (ForwardMatrix, HueSatMap, LookTable) sau này.
 #include "internal.h"
+#include "demosaic.h"
 
 #include <libraw.h>
 
@@ -25,6 +27,30 @@ const char* libraw_version_string() { return LibRaw::version(); }
 using rawka::set_err;
 
 namespace {
+
+// LibRaw giữ `callbacks` ở phạm vi protected: lớp con để gắn demosaic riêng.
+class RkLibRaw : public LibRaw {
+  public:
+    RkLibRaw() : LibRaw(0) {}
+    void use_rcd() { callbacks.interpolate_bayer_cb = &RkLibRaw::rcd_cb; }
+
+  private:
+    static void rcd_cb(void* ctx) {
+        auto* self = static_cast<RkLibRaw*>(ctx);
+        auto& d = self->imgdata;
+        rawka::BayerView v{d.image, static_cast<int>(d.sizes.width), static_cast<int>(d.sizes.height),
+                           d.idata.filters};
+        // RCD cần Bayer 3 màu chu kỳ 2x2; mẫu lạ (CMYG, Leaf 8 hàng...) thì dùng AHD.
+        bool bayer2x2 = d.idata.colors == 3;
+        for (int r = 0; r < 8 && bayer2x2; ++r)
+            for (int c = 0; c < 2; ++c)
+                if (v.fc(r, c) != v.fc(r % 2, c) || v.fc(r, c) > 2) bayer2x2 = false;
+        if (bayer2x2)
+            rawka::demosaic_rcd(v);
+        else
+            self->ahd_interpolate();
+    }
+};
 
 int open_utf8(LibRaw& lr, const char* path) {
 #ifdef _WIN32
@@ -57,7 +83,7 @@ extern "C" int rk_decode_file(const char* path, const rk_decode_options* opts, r
     }
     *out_image = nullptr;
 
-    std::unique_ptr<LibRaw> lr(new (std::nothrow) LibRaw(0));
+    std::unique_ptr<RkLibRaw> lr(new (std::nothrow) RkLibRaw());
     if (!lr) {
         set_err(err, err_len, "hết bộ nhớ");
         return RK_ERR_NOMEM;
@@ -74,7 +100,16 @@ extern "C" int rk_decode_file(const char* path, const rk_decode_options* opts, r
     p.highlight = 0;        // cắt vùng cháy (khôi phục vùng sáng: xem ROADMAP)
     p.half_size = opts && opts->half_size ? 1 : 0;
     int dm = opts ? opts->demosaic : RK_DEMOSAIC_DEFAULT;
-    p.user_qual = dm == RK_DEMOSAIC_DHT ? 11 : 3; // 3 = AHD; RCD chưa có -> AHD
+    switch (dm) {
+    case RK_DEMOSAIC_AHD: p.user_qual = 3; break;
+    case RK_DEMOSAIC_DHT: p.user_qual = 11; break;
+    case RK_DEMOSAIC_DCB: p.user_qual = 4; break;
+    case RK_DEMOSAIC_AAHD: p.user_qual = 12; break;
+    default: // RCD (mặc định). X-Trans không qua callback Bayer -> Markesteijn 3 lượt.
+        p.user_qual = 3;
+        lr->use_rcd();
+        break;
+    }
 
     int rc = open_utf8(*lr, path);
     if (rc != LIBRAW_SUCCESS) {
