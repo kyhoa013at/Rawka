@@ -81,7 +81,12 @@
     <aside class="panel right">
       <section class="card">
         <h3>Histogram</h3>
-        <canvas id="histogram" width="260" height="110"></canvas>
+        <div class="histo-wrap">
+          <canvas id="histogram" width="520" height="220" title="Kéo ngang để chỉnh vùng tông dưới con trỏ"></canvas>
+          <button id="clip-shadows" class="clip-tri left" title="Cảnh báo cắt vùng tối (phím J)"></button>
+          <button id="clip-highlights" class="clip-tri right" title="Cảnh báo cắt vùng sáng (phím J)"></button>
+        </div>
+        <div class="histo-info"><span id="histo-zone">&nbsp;</span><span id="histo-clip"></span></div>
       </section>
       <section class="card">
         <h3>Cơ bản <button id="btn-reset" class="link">Đặt lại</button></h3>
@@ -91,6 +96,30 @@
         <div class="group-label">Tông</div>
         <div class="slider" data-key="exposure" data-min="-5" data-max="5" data-step="0.05" data-label="Phơi sáng" data-unit=" EV"></div>
         <div class="slider" data-key="contrast" data-min="-100" data-max="100" data-step="1" data-label="Tương phản"></div>
+        <div class="slider" data-key="highlights" data-min="-100" data-max="100" data-step="1" data-label="Vùng sáng"></div>
+        <div class="slider" data-key="shadows" data-min="-100" data-max="100" data-step="1" data-label="Vùng tối"></div>
+        <div class="slider" data-key="whites" data-min="-100" data-max="100" data-step="1" data-label="Trắng"></div>
+        <div class="slider" data-key="blacks" data-min="-100" data-max="100" data-step="1" data-label="Đen"></div>
+      </section>
+      <section class="card">
+        <h3>Đường cong tông <button id="curve-reset" class="link">Đặt lại kênh</button></h3>
+        <div class="tabs" id="curve-tabs">
+          <button data-ch="rgb" class="active">RGB</button>
+          <button data-ch="red" class="ch-red">Đỏ</button>
+          <button data-ch="green" class="ch-green">Lục</button>
+          <button data-ch="blue" class="ch-blue">Lam</button>
+        </div>
+        <canvas id="curve" width="520" height="520"></canvas>
+        <div class="hint" id="curve-readout">Nhấp để thêm điểm, kéo để uốn, nhấp đúp để xoá điểm.</div>
+      </section>
+      <section class="card">
+        <h3>HSL <button id="hsl-reset" class="link">Đặt lại</button></h3>
+        <div class="tabs" id="hsl-tabs">
+          <button data-tab="hue" class="active">Sắc độ</button>
+          <button data-tab="saturation">Bão hoà</button>
+          <button data-tab="luminance">Độ sáng</button>
+        </div>
+        <div id="hsl-sliders"></div>
       </section>
       <section class="card" id="crop-card">
         <h3>Cắt &amp; xoay <button id="btn-crop-reset" class="link">Đặt lại</button></h3>
@@ -106,7 +135,7 @@
           </select>
           <button id="btn-aspect-swap" title="Đổi khung ngang/dọc">⇄</button>
         </div>
-        <div class="slider" data-key="angle" data-min="-45" data-max="45" data-step="0.1" data-label="Thẳng ảnh" data-unit="°"></div>
+        <div class="slider" data-key="geometry.angle" data-min="-45" data-max="45" data-step="0.1" data-label="Thẳng ảnh" data-unit="°"></div>
         <div class="row-buttons">
           <button id="btn-rot-left" title="Xoay trái 90° (Ctrl+[)">⟲ 90°</button>
           <button id="btn-rot-right" title="Xoay phải 90° (Ctrl+])">⟳ 90°</button>

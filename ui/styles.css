@@ -52,7 +52,31 @@ button.link:hover { color: var(--text); background: none; }
 .group-label:first-of-type { margin-top: 0; }
 .hint { color: var(--muted); font-size: 12px; line-height: 1.4; margin-top: 6px; }
 
-#navigator, #histogram { width: 100%; background: #19191b; border-radius: 4px; display: block; }
+#navigator, #histogram, #curve { width: 100%; background: #19191b; border-radius: 4px; display: block; }
+#histogram { cursor: ew-resize; aspect-ratio: 520 / 220; }
+#curve { aspect-ratio: 1; cursor: crosshair; touch-action: none; margin-top: 6px; }
+
+/* Histogram: tam giác cảnh báo cắt ở hai góc trên, nhấp (hoặc phím J) để tô vùng bị cắt lên ảnh. */
+.histo-wrap { position: relative; }
+.clip-tri {
+  position: absolute; top: 4px; width: 0; height: 0; padding: 0; border-radius: 0; background: none;
+  border-style: solid; opacity: .35;
+}
+.clip-tri:hover { background: none !important; opacity: .7; }
+.clip-tri.left { left: 4px; border-width: 9px 9px 0 0; border-color: #8a8a92 transparent transparent transparent; }
+.clip-tri.right { right: 4px; border-width: 0 9px 9px 0; border-color: transparent #8a8a92 transparent transparent; }
+.clip-tri.left.on { border-top-color: #4a7bff; opacity: 1; }
+.clip-tri.right.on { border-right-color: #ff4040; opacity: 1; }
+.clip-tri.active { filter: drop-shadow(0 0 3px #fff); opacity: 1; }
+.histo-info { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 4px; min-height: 14px; font-variant-numeric: tabular-nums; }
+
+.tabs { display: flex; gap: 2px; background: #1f1f22; border-radius: 4px; padding: 2px; }
+.tabs button { flex: 1; background: none; border: none; padding: 3px 0; font-size: 11px; color: var(--muted); border-radius: 3px; }
+.tabs button.active { background: #3a3a40; color: var(--text); }
+.tabs .ch-red.active { box-shadow: inset 0 -2px #e05050; }
+.tabs .ch-green.active { box-shadow: inset 0 -2px #4cc060; }
+.tabs .ch-blue.active { box-shadow: inset 0 -2px #5a8af0; }
+.hsl-group { margin-top: 8px; }
 
 .meta { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 0; font-size: 12px; }
 .meta dt { color: var(--muted); }
@@ -97,6 +121,9 @@ button.link:hover { color: var(--text); background: none; }
   background: #e6e6ea; border: 1px solid #222;
 }
 .slider input[type=range]::-moz-range-track { height: 3px; background: #55555c; }
+.slider.grad input[type=range]::-webkit-slider-runnable-track { background: var(--track); }
+.slider.grad input[type=range]::-moz-range-track { background: var(--track); }
+.slider.compact { margin: 2px 0 6px; }
 .check { display: flex; gap: 8px; align-items: center; cursor: pointer; }
 
 .filmstrip { background: #151517; border-top: 1px solid var(--line); display: flex; flex-direction: column; }

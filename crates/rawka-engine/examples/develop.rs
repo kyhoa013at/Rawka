@@ -1,7 +1,8 @@
 //! Công cụ dòng lệnh để thử pipeline mà không cần giao diện:
 //!
 //!   cargo run --release -p rawka-engine --example develop -- ANH.CR3 ra.jpg [--ev 1.0] [--temp 20] [--tint 0]
-//!       [--contrast 30] [--lens] [--nr-luma 30] [--nr-chroma 25] [--angle 3] [--rot 1] [--flip]
+//!       [--contrast 30] [--highlights N] [--shadows N] [--whites N] [--blacks N] [--lens]
+//!       [--nr-luma 30] [--nr-chroma 25] [--angle 3] [--rot 1] [--flip]
 //!       [--crop x,y,w,h] [--demosaic rcd|ahd|dht|dcb|aahd] [--crop100 ra_100.png] [--cpu]
 use rawka_engine::{
     params::{CropRect, DemosaicMethod, EditParams},
@@ -39,6 +40,22 @@ fn main() {
             }
             "--contrast" => {
                 p.contrast = num(i);
+                i += 1;
+            }
+            "--highlights" => {
+                p.highlights = num(i);
+                i += 1;
+            }
+            "--shadows" => {
+                p.shadows = num(i);
+                i += 1;
+            }
+            "--whites" => {
+                p.whites = num(i);
+                i += 1;
+            }
+            "--blacks" => {
+                p.blacks = num(i);
                 i += 1;
             }
             "--nr-luma" => {

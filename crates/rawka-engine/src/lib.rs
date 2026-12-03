@@ -462,18 +462,29 @@ mod tests {
             eprintln!("bỏ qua: không có GPU");
             return;
         };
-        let data: Vec<f32> = (0..300).map(|i| (i as f32 / 300.0).powf(2.0) * 1.5).collect();
+        let base = EditParams { exposure: 0.7, temperature: 30.0, tint: -10.0, contrast: 40.0, ..Default::default() };
+        let mut full = EditParams { highlights: -60.0, shadows: 45.0, whites: -30.0, blacks: -20.0, ..base.clone() };
+        full.curve.rgb = vec![[0.0, 0.05], [0.3, 0.25], [0.7, 0.8], [1.0, 1.0]];
+        full.curve.blue = vec![[0.0, 0.0], [0.5, 0.55], [1.0, 1.0]];
+        full.hsl.hue = [20.0, -40.0, 0.0, 60.0, 0.0, -30.0, 0.0, 10.0];
+        full.hsl.saturation = [-50.0, 30.0, 80.0, -100.0, 0.0, 40.0, 0.0, 0.0];
+        full.hsl.luminance = [0.0, 50.0, -30.0, 0.0, 70.0, -60.0, 20.0, 0.0];
+        // Ảnh thử có màu thật (không chỉ xám) để HSL có việc làm.
+        let data: Vec<f32> = (0..300)
+            .map(|i| {
+                let px = i / 3;
+                let ch = i % 3;
+                let v = ((px * (ch + 3) * 7919) % 97) as f32 / 97.0;
+                v * v * 1.4
+            })
+            .collect();
         gpu.load(&data, 10, 10).unwrap();
-        let c = DevelopConstants::from_params(&EditParams {
-            exposure: 0.7,
-            temperature: 30.0,
-            tint: -10.0,
-            contrast: 40.0,
-            ..Default::default()
-        });
-        let g = gpu.render(&c).unwrap();
-        let cpu = pipeline::render_rgba8_cpu(&data, &c);
-        let max_diff = g.iter().zip(&cpu).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
-        assert!(max_diff <= 1, "chênh lệch CPU/GPU = {max_diff}");
+        for p in [base, full] {
+            let c = DevelopConstants::from_params(&p);
+            let g = gpu.render(&c).unwrap();
+            let cpu = pipeline::render_rgba8_cpu(&data, &c);
+            let max_diff = g.iter().zip(&cpu).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
+            assert!(max_diff <= 1, "chênh lệch CPU/GPU = {max_diff} ({p:?})");
+        }
     }
 }
