@@ -7,7 +7,7 @@
 //! Bước tiếp theo (xem docs/ROADMAP.md): vẽ thẳng lên surface wgpu để bỏ bước
 //! đọc ngược về CPU.
 
-use crate::pipeline::DevelopConstants;
+use crate::pipeline::{DevelopConstants, LUT_SIZE};
 use wgpu::util::DeviceExt;
 
 const WORKGROUP: u32 = 256;
@@ -20,6 +20,15 @@ struct Uniforms {
     row2: [f32; 4],
     tone: [f32; 4],
     dims: [u32; 4],
+    m1: [[f32; 4]; 3],
+    m1_inv: [[f32; 4]; 3],
+    m2: [[f32; 4]; 3],
+    m2_inv: [[f32; 4]; 3],
+    bands: [[f32; 4]; 8],
+}
+
+fn rows(m: &[[f32; 3]; 3]) -> [[f32; 4]; 3] {
+    m.map(|r| [r[0], r[1], r[2], 0.0])
 }
 
 struct Loaded {
@@ -36,6 +45,7 @@ pub struct GpuDevelop {
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline,
     uniforms: wgpu::Buffer,
+    lut: wgpu::Buffer,
     loaded: Option<Loaded>,
     pub adapter_name: String,
 }
@@ -79,11 +89,18 @@ impl GpuDevelop {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let lut = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tone-lut"),
+            size: (LUT_SIZE * 3 * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Some(GpuDevelop {
             device,
             queue,
             pipeline,
             uniforms,
+            lut,
             loaded: None,
             adapter_name: format!("{} ({:?})", info.name, info.backend),
         })
@@ -155,6 +172,7 @@ impl GpuDevelop {
                 wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: src.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: dst.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: self.lut.as_entire_binding() },
             ],
         });
         let groups_x = pixels.div_ceil(WORKGROUP).clamp(1, 65535);
@@ -167,14 +185,33 @@ impl GpuDevelop {
     /// Chạy shader với tham số mới, trả về RGBA8 sRGB.
     pub fn render(&self, c: &DevelopConstants) -> Result<Vec<u8>, String> {
         let l = self.loaded.as_ref().ok_or("chưa tải ảnh lên GPU")?;
-        let m = c.matrix;
-        let u = Uniforms {
-            row0: [m[0][0], m[0][1], m[0][2], 0.0],
-            row1: [m[1][0], m[1][1], m[1][2], 0.0],
-            row2: [m[2][0], m[2][1], m[2][2], 0.0],
+        let [row0, row1, row2] = rows(&c.matrix);
+        let mut flags = 0u32;
+        if let Some(lut) = &c.tone_lut {
+            flags |= 1;
+            self.queue.write_buffer(&self.lut, 0, bytemuck::cast_slice(lut));
+        }
+        let mut u = Uniforms {
+            row0,
+            row1,
+            row2,
             tone: [c.contrast_c, c.sig_a, c.sig_k, 0.0],
-            dims: [l.pixels, l.row_width, 0, 0],
+            dims: [l.pixels, l.row_width, LUT_SIZE as u32, 0],
+            m1: [[0.0; 4]; 3],
+            m1_inv: [[0.0; 4]; 3],
+            m2: [[0.0; 4]; 3],
+            m2_inv: [[0.0; 4]; 3],
+            bands: [[0.0; 4]; 8],
         };
+        if let Some(h) = &c.hsl {
+            flags |= 2;
+            u.m1 = rows(&h.m1);
+            u.m1_inv = rows(&h.m1_inv);
+            u.m2 = rows(&h.m2);
+            u.m2_inv = rows(&h.m2_inv);
+            u.bands = h.bands;
+        }
+        u.dims[3] = flags;
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("develop") });
         {

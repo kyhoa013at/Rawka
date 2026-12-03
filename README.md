@@ -7,7 +7,8 @@ Trình chỉnh ảnh RAW cho desktop (Windows, macOS, Linux), bố cục kiểu 
 trong file sidecar `<tên ảnh>.rawka.json` đặt cạnh file RAW.
 
 > Trạng thái: **khung dự án + MVP**. Đã có: mở RAW, cân bằng trắng (nhiệt độ/tint),
-> phơi sáng, tương phản, hiệu chỉnh ống kính (Lensfun), xem trước thời gian thực trên GPU,
+> phơi sáng, tương phản, vùng sáng/tối/trắng/đen, đường cong tông, HSL, histogram trực tiếp
+> có cảnh báo cắt, hiệu chỉnh ống kính (Lensfun), xem trước thời gian thực trên GPU,
 > xuất JPEG sRGB độ phân giải đầy đủ. Xem [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Kiến trúc
@@ -61,7 +62,11 @@ cắt màu bão hoà):
    - cân bằng trắng tương đối: thích nghi sắc Bradford theo quỹ tích Planck (thang mired);
    - phơi sáng: nhân `2^EV`;
    - tone mapping **sigmoid** `y = a·xᶜ/(xᶜ+k)`, neo xám cảnh 0.12 → xám 18% màn hình và
-     trắng cảm biến → trắng màn hình; thanh Tương phản điều khiển độ dốc `c`.
+     trắng cảm biến → trắng màn hình; thanh Tương phản điều khiển độ dốc `c`, thanh Trắng âm
+     lùi điểm trắng cảnh tới +2 EV để lấy lại chi tiết vùng cháy;
+   - **LUT tông** 3 × 1024 mẫu, tra theo thang cảm nhận `y^(1/2.2)`: vùng sáng/tối/trắng/đen
+     (đường cong tham số, ép đơn điệu) rồi đường cong RGB và R/G/B (spline Fritsch–Carlson);
+   - **HSL** 8 dải trong Oklab: xoay sắc, bão hoà, độ sáng; màu gần xám không bị ảnh hưởng.
 5. **Đầu ra**: xem trước = ma trận Rec.2020→sRGB + OETF sRGB trên GPU; xuất file = LittleCMS
    (Rec.2020 tuyến tính → sRGB 8-bit), JPEG có nhúng ICC sRGB.
 
