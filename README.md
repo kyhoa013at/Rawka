@@ -9,7 +9,8 @@ trong file sidecar `<tên ảnh>.rawka.json` đặt cạnh file RAW.
 > Trạng thái: **khung dự án + MVP**. Đã có: mở RAW, demosaic RCD, cân bằng trắng (nhiệt độ/tint),
 > phơi sáng, tương phản, vùng sáng/tối/trắng/đen, đường cong tông, HSL, histogram trực tiếp
 > có cảnh báo cắt, hiệu chỉnh ống kính (Lensfun, bật/tắt từng phần), cắt/xoay/lật/thẳng ảnh,
-> giảm nhiễu độ sáng/màu, xem trước thời gian thực trên GPU, xem 100% từ ảnh gốc, lịch sử lưu trong
+> giảm nhiễu độ sáng/màu, mặt nạ chỉnh cục bộ (cọ, gradient thẳng/tròn, chọn bầu trời tự động),
+> xem trước thời gian thực trên GPU, xem 100% từ ảnh gốc, lịch sử lưu trong
 > sidecar, preset áp cho nhiều ảnh, xuất JPEG sRGB độ phân giải đầy đủ. Xem [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Kiến trúc

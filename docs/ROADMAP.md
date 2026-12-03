@@ -20,6 +20,14 @@
 - Giảm nhiễu độ sáng/màu (wavelet)
 - Lịch sử chỉnh sửa lưu trong sidecar (v2), Ctrl+Z/Ctrl+Shift+Z; preset áp cho ảnh đang mở hoặc nhiều file RAW
 
+## Đã có (v0.3)
+
+- Mặt nạ chỉnh cục bộ (tối đa 8 mặt nạ/ảnh, lưu trong sidecar v3): cọ vẽ/xoá (cỡ, độ mềm, lưu
+  lượng), gradient thẳng, gradient tròn (elip xoay được), bầu trời tự nhận diện (không cần mô hình
+  học máy); đảo ngược, giới hạn theo độ sáng, lượng; mỗi mặt nạ có phơi sáng, nhiệt độ, tint, tương
+  phản, vùng sáng/tối, bão hoà. Toạ độ mặt nạ theo ảnh nguồn nên cắt/xoay sau vẫn bám đúng chỗ.
+  Chạy trên GPU (xem trước), CPU (xem 100%, xuất) với test đối chiếu; lớp phủ đỏ xem vùng chọn (phím O).
+
 ## Tiếp theo (gợi ý theo thứ tự)
 
 1. **Demosaic**: AMaZE (cần cài đặt riêng vì bản có sẵn là GPL-3); demosaic X-Trans riêng.
@@ -27,8 +35,8 @@
 2. **Hồ sơ DNG/DCP**: đọc ColorMatrix1/2 + ForwardMatrix, nội suy theo nhiệt độ màu; HueSatMap /
    LookTable (3D LUT) trên GPU. Cân trắng tuyệt đối theo Kelvin thay vì tương đối.
 3. **Khôi phục vùng cháy** (highlight reconstruction) trước khi cắt.
-4. **Thêm công cụ**: vibrance/saturation, vùng sáng/tối cục bộ (local tone mapping), độ nét,
-   mặt nạ cục bộ.
+4. **Thêm công cụ**: vibrance/saturation, vùng sáng/tối cục bộ (local tone mapping), độ nét;
+   mặt nạ: chọn chủ thể/người (cần mô hình ONNX), dải màu, độ nét/khử mờ cục bộ.
 5. **Sigmoid giữ sắc độ** (hue-preserving) thay cho áp dụng từng kênh.
 6. **Hiển thị trực tiếp trên surface wgpu** (không đọc ngược RGBA về CPU); chạy cả vùng 100% trên GPU.
 7. **Thư viện ảnh**: quét thư mục, thumbnail nhúng trong RAW, catalog SQLite, sao/nhãn màu.

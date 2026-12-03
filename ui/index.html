@@ -68,6 +68,7 @@
         <p>Mở một file RAW (CR2, CR3, NEF, ARW, RAF, DNG, …)<br />hoặc kéo thả vào cửa sổ.</p>
         <button id="btn-open-2" class="primary">Mở ảnh…</button>
       </div>
+      <canvas id="mask-overlay"></canvas>
       <div id="busy" class="busy hidden">Đang xử lý…</div>
       <div class="viewer-tools">
         <button id="btn-fit" title="Vừa khung (phím 0)">Vừa khung</button>
@@ -100,6 +101,50 @@
         <div class="slider" data-key="shadows" data-min="-100" data-max="100" data-step="1" data-label="Vùng tối"></div>
         <div class="slider" data-key="whites" data-min="-100" data-max="100" data-step="1" data-label="Trắng"></div>
         <div class="slider" data-key="blacks" data-min="-100" data-max="100" data-step="1" data-label="Đen"></div>
+      </section>
+      <section class="card" id="mask-card">
+        <h3>Mặt nạ <span class="hint-inline">O lớp phủ · Esc bỏ chọn</span></h3>
+        <div class="row-buttons" id="mask-add">
+          <button data-add="brush" title="Vẽ vùng cần chỉnh bằng cọ">+ Cọ</button>
+          <button data-add="linear" title="Chuyển dần theo một hướng (bầu trời, mặt đất)">+ Thẳng</button>
+          <button data-add="radial" title="Vùng tròn/elip mềm (chủ thể, làm tối góc)">+ Tròn</button>
+          <button data-add="sky" title="Tự nhận diện bầu trời">+ Bầu trời</button>
+        </div>
+        <ul id="mask-list" class="mask-list"></ul>
+        <div id="mask-empty" class="hint">Thêm mặt nạ để chỉnh riêng một vùng của ảnh.</div>
+        <div id="mask-edit" class="hidden">
+          <div class="tabs" id="mask-tools">
+            <button data-tool="shape">Hình</button>
+            <button data-tool="paint">Vẽ</button>
+            <button data-tool="erase">Xoá</button>
+          </div>
+          <div class="row-buttons">
+            <label class="check"><input type="checkbox" id="mask-invert" /> Đảo ngược</label>
+            <label class="check"><input type="checkbox" id="mask-overlay-toggle" /> Lớp phủ</label>
+          </div>
+          <div id="mask-brush">
+            <div class="mslider compact" data-tool="size" data-min="0.2" data-max="20" data-step="0.1" data-label="Cỡ cọ" data-unit="%"></div>
+            <div class="mslider compact" data-tool="feather" data-min="0" data-max="100" data-step="1" data-label="Độ mềm"></div>
+            <div class="mslider compact" data-tool="flow" data-min="1" data-max="100" data-step="1" data-label="Lưu lượng"></div>
+          </div>
+          <div id="mask-radial">
+            <div class="mslider compact" data-key="radial.feather" data-min="0" data-max="100" data-step="1" data-label="Độ mềm mép" data-default="50"></div>
+          </div>
+          <div class="hint" id="mask-shape-hint"></div>
+          <div class="group-label">Chỉnh trong mặt nạ <button id="mask-reset" class="link">Đặt lại</button></div>
+          <div class="mslider" data-key="adjust.exposure" data-min="-4" data-max="4" data-step="0.05" data-label="Phơi sáng" data-unit=" EV"></div>
+          <div class="mslider" data-key="adjust.temperature" data-min="-100" data-max="100" data-step="1" data-label="Nhiệt độ" data-class="temp"></div>
+          <div class="mslider" data-key="adjust.tint" data-min="-100" data-max="100" data-step="1" data-label="Tint" data-class="tint"></div>
+          <div class="mslider" data-key="adjust.contrast" data-min="-100" data-max="100" data-step="1" data-label="Tương phản"></div>
+          <div class="mslider" data-key="adjust.highlights" data-min="-100" data-max="100" data-step="1" data-label="Vùng sáng"></div>
+          <div class="mslider" data-key="adjust.shadows" data-min="-100" data-max="100" data-step="1" data-label="Vùng tối"></div>
+          <div class="mslider" data-key="adjust.saturation" data-min="-100" data-max="100" data-step="1" data-label="Bão hoà"></div>
+          <div class="mslider" data-key="amount" data-min="0" data-max="100" data-step="1" data-label="Lượng" data-default="100"></div>
+          <div class="group-label">Giới hạn theo độ sáng</div>
+          <div class="mslider compact" data-key="range.lo" data-min="0" data-max="100" data-step="1" data-label="Từ"></div>
+          <div class="mslider compact" data-key="range.hi" data-min="0" data-max="100" data-step="1" data-label="Đến" data-default="100"></div>
+          <div class="mslider compact" data-key="range.smooth" data-min="0" data-max="50" data-step="1" data-label="Độ mềm" data-default="10"></div>
+        </div>
       </section>
       <section class="card">
         <h3>Đường cong tông <button id="curve-reset" class="link">Đặt lại kênh</button></h3>
@@ -170,7 +215,7 @@
       </section>
       <section class="card muted">
         <h3>Sắp có</h3>
-        <div class="hint">Độ nét, hồ sơ DCP, mặt nạ.</div>
+        <div class="hint">Độ nét, hồ sơ DCP.</div>
       </section>
     </aside>
   </main>
@@ -181,5 +226,6 @@
   </footer>
 
   <script src="main.js"></script>
+  <script src="masks.js"></script>
 </body>
 </html>

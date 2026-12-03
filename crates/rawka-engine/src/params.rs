@@ -2,11 +2,13 @@
 //!
 //! Tham số được lưu cạnh file RAW dưới dạng sidecar JSON `<tên file>.rawka.json`.
 
+use crate::masks::{Mask, MAX_MASKS};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// v2: thêm lịch sử chỉnh sửa (`history`, `history_index`). Đọc được sidecar v1.
-pub const SIDECAR_VERSION: u32 = 2;
+/// v2: thêm lịch sử chỉnh sửa (`history`, `history_index`).
+/// v3: thêm mặt nạ chỉnh cục bộ (`params.masks`). Đọc được sidecar v1, v2.
+pub const SIDECAR_VERSION: u32 = 3;
 /// Số bước lịch sử tối đa lưu trong sidecar.
 pub const HISTORY_MAX: usize = 200;
 
@@ -128,6 +130,8 @@ pub struct EditParams {
     pub nr_chroma: f32,
     /// Thuật toán demosaic (đổi thì phải giải mã lại).
     pub demosaic: DemosaicMethod,
+    /// Mặt nạ chỉnh cục bộ (tối đa `MAX_MASKS`).
+    pub masks: Vec<Mask>,
 }
 
 impl Default for EditParams {
@@ -151,6 +155,7 @@ impl Default for EditParams {
             nr_luma: 0.0,
             nr_chroma: 25.0,
             demosaic: DemosaicMethod::default(),
+            masks: Vec::new(),
         }
     }
 }
@@ -260,6 +265,8 @@ impl EditParams {
         s.nr_luma = c(s.nr_luma, 0.0, 100.0);
         s.nr_chroma = c(s.nr_chroma, 0.0, 100.0);
         s.geometry = s.geometry.sanitized();
+        s.masks.truncate(MAX_MASKS);
+        s.masks = s.masks.iter().map(Mask::sanitized).collect();
         s
     }
 }
@@ -367,6 +374,13 @@ mod tests {
         p.shadows = 40.0;
         p.curve.rgb = vec![[0.0, 0.0], [0.25, 0.2], [0.75, 0.8], [1.0, 1.0]];
         p.hsl.saturation[3] = -50.0;
+        p.masks = vec![crate::masks::Mask {
+            name: "Trời".into(),
+            kind: crate::masks::MaskKind::Linear,
+            strokes: vec![crate::masks::Stroke { erase: true, points: vec![[0.25, 0.5]], ..Default::default() }],
+            adjust: crate::masks::LocalAdjust { exposure: -0.5, ..Default::default() },
+            ..Default::default()
+        }];
         save_sidecar(&raw, &p).unwrap();
         assert!(dir.join("IMG_0001.CR3.rawka.json").exists());
         assert_eq!(load_sidecar(&raw), Some(p));

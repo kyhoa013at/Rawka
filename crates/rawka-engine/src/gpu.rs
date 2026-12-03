@@ -7,7 +7,9 @@
 //! Bước tiếp theo (xem docs/ROADMAP.md): vẽ thẳng lên surface wgpu để bỏ bước
 //! đọc ngược về CPU.
 
+use crate::masks::{Locals, PixelMap, MAX_MASKS};
 use crate::pipeline::{DevelopConstants, LUT_SIZE};
+use bytemuck::Zeroable;
 use wgpu::util::DeviceExt;
 
 const WORKGROUP: u32 = 256;
@@ -25,6 +27,25 @@ struct Uniforms {
     m2: [[f32; 4]; 3],
     m2_inv: [[f32; 4]; 3],
     bands: [[f32; 4]; 8],
+    aff0: [f32; 4],
+    aff1: [f32; 4],
+    ldims: [u32; 4],
+    masks: [MaskU; MAX_MASKS],
+}
+
+/// Khớp với `LocalMask` trong develop.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct MaskU {
+    info: [u32; 4],
+    rdim: [u32; 4],
+    shape0: [f32; 4],
+    shape1: [f32; 4],
+    range: [f32; 4],
+    s0: [f32; 4],
+    s1: [f32; 4],
+    s2: [f32; 4],
+    disp: [f32; 4],
 }
 
 fn rows(m: &[[f32; 3]; 3]) -> [[f32; 4]; 3] {
@@ -33,6 +54,8 @@ fn rows(m: &[[f32; 3]; 3]) -> [[f32; 4]; 3] {
 
 struct Loaded {
     pixels: u32,
+    width: u32,
+    src: wgpu::Buffer,
     groups: (u32, u32),
     row_width: u32,
     bind_group: wgpu::BindGroup,
@@ -46,6 +69,9 @@ pub struct GpuDevelop {
     pipeline: wgpu::ComputePipeline,
     uniforms: wgpu::Buffer,
     lut: wgpu::Buffer,
+    /// Raster mặt nạ nối tiếp nhau; khoá = danh sách con trỏ raster đã tải.
+    rasters: wgpu::Buffer,
+    raster_key: Vec<u64>,
     loaded: Option<Loaded>,
     pub adapter_name: String,
 }
@@ -95,12 +121,20 @@ impl GpuDevelop {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let rasters = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mask-rasters"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Some(GpuDevelop {
             device,
             queue,
             pipeline,
             uniforms,
             lut,
+            rasters,
+            raster_key: Vec::new(),
             loaded: None,
             adapter_name: format!("{} ({:?})", info.name, info.backend),
         })
@@ -165,7 +199,17 @@ impl GpuDevelop {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = self.bind_group(&src, &dst);
+        let groups_x = pixels.div_ceil(WORKGROUP).clamp(1, 65535);
+        let row_width = groups_x * WORKGROUP;
+        let groups_y = pixels.div_ceil(row_width).max(1);
+        self.loaded =
+            Some(Loaded { pixels, width, src, groups: (groups_x, groups_y), row_width, bind_group, dst, readback });
+        Ok(())
+    }
+
+    fn bind_group(&self, src: &wgpu::Buffer, dst: &wgpu::Buffer) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("develop-bg"),
             layout: &self.pipeline.get_bind_group_layout(0),
             entries: &[
@@ -173,17 +217,57 @@ impl GpuDevelop {
                 wgpu::BindGroupEntry { binding: 1, resource: src.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: dst.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: self.lut.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: self.rasters.as_entire_binding() },
             ],
-        });
-        let groups_x = pixels.div_ceil(WORKGROUP).clamp(1, 65535);
-        let row_width = groups_x * WORKGROUP;
-        let groups_y = pixels.div_ceil(row_width).max(1);
-        self.loaded = Some(Loaded { pixels, groups: (groups_x, groups_y), row_width, bind_group, dst, readback });
-        Ok(())
+        })
+    }
+
+    /// Tải raster mặt nạ lên GPU nếu khác lần trước; trả vị trí bắt đầu của từng raster.
+    fn upload_rasters(&mut self, loc: &Locals) -> Result<Vec<u32>, String> {
+        let key: Vec<u64> = loc.rasters.iter().map(|r| r.id).collect();
+        let mut offsets = Vec::with_capacity(loc.rasters.len());
+        let mut total = 0usize;
+        for r in &loc.rasters {
+            offsets.push(total as u32);
+            total += r.data.len();
+        }
+        if key == self.raster_key {
+            return Ok(offsets);
+        }
+        let bytes = (total.max(4) * 4) as u64;
+        if bytes > self.device.limits().max_storage_buffer_binding_size {
+            return Err("raster mặt nạ quá lớn cho GPU".into());
+        }
+        if self.rasters.size() < bytes {
+            self.rasters = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("mask-rasters"),
+                size: bytes.next_power_of_two(),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            if let Some(l) = &self.loaded {
+                let bg = self.bind_group(&l.src, &l.dst);
+                self.loaded.as_mut().unwrap().bind_group = bg;
+            }
+        }
+        for (r, off) in loc.rasters.iter().zip(&offsets) {
+            self.queue.write_buffer(&self.rasters, *off as u64 * 4, bytemuck::cast_slice(&r.data));
+        }
+        self.raster_key = key;
+        Ok(offsets)
     }
 
     /// Chạy shader với tham số mới, trả về RGBA8 sRGB.
-    pub fn render(&self, c: &DevelopConstants) -> Result<Vec<u8>, String> {
+    pub fn render(&mut self, c: &DevelopConstants) -> Result<Vec<u8>, String> {
+        self.render_local(c, None)
+    }
+
+    /// Như `render`, có mặt nạ cục bộ; `map` ánh xạ điểm ảnh đã tải -> điểm ảnh nguồn.
+    pub fn render_local(&mut self, c: &DevelopConstants, loc: Option<(&Locals, &PixelMap)>) -> Result<Vec<u8>, String> {
+        let offsets = match loc {
+            Some((l, _)) if !l.is_empty() => self.upload_rasters(l)?,
+            _ => Vec::new(),
+        };
         let l = self.loaded.as_ref().ok_or("chưa tải ảnh lên GPU")?;
         let [row0, row1, row2] = rows(&c.matrix);
         let mut flags = 0u32;
@@ -202,7 +286,36 @@ impl GpuDevelop {
             m2: [[0.0; 4]; 3],
             m2_inv: [[0.0; 4]; 3],
             bands: [[0.0; 4]; 8],
+            aff0: [0.0; 4],
+            aff1: [0.0, 0.0, 1.0, 1.0],
+            ldims: [l.width, 0, 0, 0],
+            masks: [MaskU::zeroed(); MAX_MASKS],
         };
+        if let Some((loc, map)) = loc.filter(|(l, _)| !l.is_empty()) {
+            u.aff0 = [map.p0[0] as f32, map.p0[1] as f32, map.di[0] as f32, map.di[1] as f32];
+            u.aff1 = [map.dj[0] as f32, map.dj[1] as f32, loc.src_w, loc.src_h];
+            let n = loc.masks.len().min(MAX_MASKS);
+            u.ldims[1] = n as u32;
+            u.ldims[2] = loc.overlay.map_or(0, |k| k as u32 + 1);
+            for (k, m) in loc.masks.iter().take(n).enumerate() {
+                let (off, rw, rh) = match loc.rasters.get(m.raster) {
+                    Some(r) => (offsets[m.raster], r.w, r.h),
+                    None => (0, 1, 1),
+                };
+                let [s0, s1, s2] = rows(&m.scene);
+                u.masks[k] = MaskU {
+                    info: [m.kind, m.flags, off, 0],
+                    rdim: [rw, rh, 0, 0],
+                    shape0: m.shape0,
+                    shape1: m.shape1,
+                    range: m.range,
+                    s0,
+                    s1,
+                    s2,
+                    disp: m.disp,
+                };
+            }
+        }
         if let Some(h) = &c.hsl {
             flags |= 2;
             u.m1 = rows(&h.m1);

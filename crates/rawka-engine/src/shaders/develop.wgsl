@@ -3,6 +3,25 @@
 // Đầu vào: ảnh xem trước Rec.2020 tuyến tính (vec4, kênh a bỏ qua).
 // Đầu ra: RGBA8 sRGB đóng gói trong u32 (byte thấp = R).
 
+// Một mặt nạ cục bộ, khớp với masks.rs (CompiledMask, Locals::weight, display_adjust).
+struct LocalMask {
+    // x = loại (0 cọ/trời, 1 thẳng, 2 tròn), y = cờ, z = vị trí raster trong `rasters`
+    info: vec4<u32>,
+    // x, y = kích thước raster
+    rdim: vec4<u32>,
+    shape0: vec4<f32>,
+    // x, y = 1/rx, 1/ry; z = ngưỡng cứng; w = lượng (amount)
+    shape1: vec4<f32>,
+    // x = lo, y = hi, z = smooth (thang cảm nhận 0..1)
+    range: vec4<f32>,
+    // Ma trận cân trắng × phơi sáng cục bộ (hàng trước)
+    s0: vec4<f32>,
+    s1: vec4<f32>,
+    s2: vec4<f32>,
+    // x = tương phản, y = vùng sáng, z = vùng tối, w = bão hoà
+    disp: vec4<f32>,
+};
+
 struct Params {
     // Ma trận develop (WB × phơi sáng), mỗi hàng một vec4 (w bỏ qua).
     row0: vec4<f32>,
@@ -20,15 +39,34 @@ struct Params {
     m2_inv: array<vec4<f32>, 3>,
     // Mỗi dải: x = xoay sắc (rad), y = bão hoà, z = độ sáng, w = tâm dải (độ)
     bands: array<vec4<f32>, 8>,
+    // Ánh xạ điểm ảnh (i, j) -> điểm ảnh nguồn: aff0 = (p0.x, p0.y, di.x, di.y),
+    // aff1 = (dj.x, dj.y, rộng nguồn, cao nguồn)
+    aff0: vec4<f32>,
+    aff1: vec4<f32>,
+    // x = chiều rộng ảnh, y = số mặt nạ, z = mặt nạ tô lớp phủ + 1 (0 = không), w = không dùng
+    ldims: vec4<u32>,
+    masks: array<LocalMask, 8>,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> src: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> dst: array<u32>;
 @group(0) @binding(3) var<storage, read> lut: array<f32>;
+@group(0) @binding(4) var<storage, read> rasters: array<f32>;
 
 const PERCEPTUAL_GAMMA: f32 = 2.2;
 const PI: f32 = 3.14159265358979;
+const LUMA = vec3<f32>(0.2627, 0.6780, 0.0593);
+const OVERLAY_RGB = vec3<f32>(1.0, 0.08, 0.08);
+const OVERLAY_ALPHA: f32 = 0.55;
+
+const FLAG_INVERT: u32 = 1u;
+const FLAG_RASTER: u32 = 2u;
+const FLAG_RASTER_ABS: u32 = 4u;
+const FLAG_RANGE: u32 = 8u;
+const FLAG_SCENE: u32 = 16u;
+const FLAG_DISPLAY: u32 = 32u;
+const FLAG_ACTIVE: u32 = 64u;
 
 const REC2020_TO_SRGB = mat3x3<f32>(
     // WGSL lưu theo cột: mỗi vec3 dưới đây là một CỘT.
@@ -114,6 +152,83 @@ fn srgb_oetf(x: f32) -> f32 {
     return 1.055 * pow(v, 1.0 / 2.4) - 0.055;
 }
 
+fn raster_sample(m: LocalMask, nx: f32, ny: f32) -> f32 {
+    let w = m.rdim.x;
+    let h = m.rdim.y;
+    let x = clamp(nx * f32(w) - 0.5, 0.0, f32(w - 1u));
+    let y = clamp(ny * f32(h) - 0.5, 0.0, f32(h - 1u));
+    let x0 = u32(floor(x));
+    let y0 = u32(floor(y));
+    let x1 = min(x0 + 1u, w - 1u);
+    let y1 = min(y0 + 1u, h - 1u);
+    let fx = x - f32(x0);
+    let fy = y - f32(y0);
+    let o = m.info.z;
+    let a = rasters[o + y0 * w + x0] + (rasters[o + y0 * w + x1] - rasters[o + y0 * w + x0]) * fx;
+    let b = rasters[o + y1 * w + x0] + (rasters[o + y1 * w + x1] - rasters[o + y1 * w + x0]) * fx;
+    return a + (b - a) * fy;
+}
+
+fn mask_weight(m: LocalMask, sx: f32, sy: f32, lum: f32) -> f32 {
+    var w = 0.0;
+    if (m.info.x == 1u) {
+        let t = (sx - m.shape0.x) * m.shape0.z + (sy - m.shape0.y) * m.shape0.w;
+        w = 1.0 - smoothstep(0.0, 1.0, t);
+    } else if (m.info.x == 2u) {
+        let dx = sx - m.shape0.x;
+        let dy = sy - m.shape0.y;
+        let lx = (m.shape0.z * dx + m.shape0.w * dy) * m.shape1.x;
+        let ly = (-m.shape0.w * dx + m.shape0.z * dy) * m.shape1.y;
+        let d = sqrt(lx * lx + ly * ly);
+        w = 1.0 - smoothstep(m.shape1.z, 1.0, d);
+    }
+    let f = m.info.y;
+    if ((f & FLAG_INVERT) != 0u) {
+        w = 1.0 - w;
+    }
+    if ((f & FLAG_RASTER_ABS) != 0u) {
+        if ((f & FLAG_RASTER) != 0u) {
+            w = raster_sample(m, sx / params.aff1.z, sy / params.aff1.w);
+        } else {
+            w = 0.0;
+        }
+    } else if ((f & FLAG_RASTER) != 0u) {
+        w += raster_sample(m, sx / params.aff1.z, sy / params.aff1.w);
+    }
+    w = clamp(w, 0.0, 1.0);
+    if ((f & FLAG_RANGE) != 0u) {
+        let r = m.range;
+        w *= smoothstep(r.x - r.z, r.x, lum) * (1.0 - smoothstep(r.y, r.y + r.z, lum));
+    }
+    return w * m.shape1.w;
+}
+
+fn display_adjust(d0: vec3<f32>, disp: vec4<f32>) -> vec3<f32> {
+    var d = d0;
+    if (disp.x != 0.0 || disp.y != 0.0 || disp.z != 0.0) {
+        let p = pow(clamp(d, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / PERCEPTUAL_GAMMA));
+        let q = 1.0 - p;
+        let p2 = p + disp.x * (p - 0.5) * 4.0 * p * q + disp.z * p * q * q + disp.y * p * p * q;
+        d = pow(clamp(p2, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(PERCEPTUAL_GAMMA));
+    }
+    if (disp.w != 0.0) {
+        let y = dot(d, LUMA);
+        d = clamp(y + (d - y) * (1.0 + disp.w), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return d;
+}
+
+fn finish(v: vec3<f32>) -> vec3<f32> {
+    var d = vec3<f32>(tone(v.x), tone(v.y), tone(v.z));
+    if ((params.dims.w & 1u) != 0u) {
+        d = vec3<f32>(lut_lookup(0u, d.x), lut_lookup(1u, d.y), lut_lookup(2u, d.z));
+    }
+    if ((params.dims.w & 2u) != 0u) {
+        d = clamp(hsl(d), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return d;
+}
+
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let idx = gid.y * params.dims.y + gid.x;
@@ -122,14 +237,42 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let c = src[idx].xyz;
     let m = vec3<f32>(dot(params.row0.xyz, c), dot(params.row1.xyz, c), dot(params.row2.xyz, c));
-    var d = vec3<f32>(tone(m.x), tone(m.y), tone(m.z));
-    if ((params.dims.w & 1u) != 0u) {
-        d = vec3<f32>(lut_lookup(0u, d.x), lut_lookup(1u, d.y), lut_lookup(2u, d.z));
+    let nm = min(params.ldims.y, 8u);
+    var w = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var v = m;
+    if (nm > 0u) {
+        let px = f32(idx % params.ldims.x);
+        let py = f32(idx / params.ldims.x);
+        let sx = params.aff0.x + px * params.aff0.z + py * params.aff1.x;
+        let sy = params.aff0.y + px * params.aff0.w + py * params.aff1.y;
+        let lum = pow(tone(dot(LUMA, m)), 1.0 / PERCEPTUAL_GAMMA);
+        for (var k = 0u; k < nm; k++) {
+            w[k] = mask_weight(params.masks[k], sx, sy, lum);
+        }
+        for (var k = 0u; k < nm; k++) {
+            let mk = params.masks[k];
+            if ((mk.info.y & (FLAG_ACTIVE | FLAG_SCENE)) == (FLAG_ACTIVE | FLAG_SCENE) && w[k] > 0.0) {
+                let l = vec3<f32>(dot(mk.s0.xyz, v), dot(mk.s1.xyz, v), dot(mk.s2.xyz, v));
+                v = v + (l - v) * w[k];
+            }
+        }
     }
-    if ((params.dims.w & 2u) != 0u) {
-        d = clamp(hsl(d), vec3<f32>(0.0), vec3<f32>(1.0));
+    var d = finish(v);
+    for (var k = 0u; k < nm; k++) {
+        let mk = params.masks[k];
+        if ((mk.info.y & (FLAG_ACTIVE | FLAG_DISPLAY)) == (FLAG_ACTIVE | FLAG_DISPLAY) && w[k] > 0.0) {
+            let a = display_adjust(d, mk.disp);
+            d = d + (a - d) * w[k];
+        }
     }
-    let s = REC2020_TO_SRGB * d;
+    var s = REC2020_TO_SRGB * d;
+    if (params.ldims.z > 0u) {
+        let a = w[min(params.ldims.z - 1u, 7u)] * OVERLAY_ALPHA;
+        if (a > 0.0) {
+            s = clamp(s, vec3<f32>(0.0), vec3<f32>(1.0));
+            s = s + (OVERLAY_RGB - s) * a;
+        }
+    }
     let r = u32(srgb_oetf(s.x) * 255.0 + 0.5);
     let g = u32(srgb_oetf(s.y) * 255.0 + 0.5);
     let b = u32(srgb_oetf(s.z) * 255.0 + 0.5);
