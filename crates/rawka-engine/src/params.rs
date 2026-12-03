@@ -20,11 +20,111 @@ pub struct EditParams {
     pub contrast: f32,
     /// Sửa lỗi ống kính bằng Lensfun (méo, TCA, tối góc).
     pub lens_correction: bool,
+    /// Thành phần hiệu chỉnh ống kính được bật (khi `lens_correction`).
+    pub lens_distortion: bool,
+    pub lens_tca: bool,
+    pub lens_vignetting: bool,
+    /// Cắt, xoay, lật.
+    pub geometry: Geometry,
+    /// Giảm nhiễu độ sáng (0..100).
+    pub nr_luma: f32,
+    /// Giảm nhiễu màu (0..100).
+    pub nr_chroma: f32,
+    /// Thuật toán demosaic (đổi thì phải giải mã lại).
+    pub demosaic: DemosaicMethod,
 }
 
 impl Default for EditParams {
     fn default() -> Self {
-        EditParams { exposure: 0.0, temperature: 0.0, tint: 0.0, contrast: 0.0, lens_correction: false }
+        EditParams {
+            exposure: 0.0,
+            temperature: 0.0,
+            tint: 0.0,
+            contrast: 0.0,
+            lens_correction: false,
+            lens_distortion: true,
+            lens_tca: true,
+            lens_vignetting: true,
+            geometry: Geometry::default(),
+            nr_luma: 0.0,
+            nr_chroma: 25.0,
+            demosaic: DemosaicMethod::default(),
+        }
+    }
+}
+
+/// Thuật toán demosaic, lưu trong sidecar dạng chuỗi ("rcd", "ahd", ...).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DemosaicMethod {
+    #[default]
+    Rcd,
+    Ahd,
+    Dht,
+    Dcb,
+    Aahd,
+}
+
+impl DemosaicMethod {
+    pub fn to_core(self) -> rawka_sys::Demosaic {
+        match self {
+            DemosaicMethod::Rcd => rawka_sys::Demosaic::Rcd,
+            DemosaicMethod::Ahd => rawka_sys::Demosaic::Ahd,
+            DemosaicMethod::Dht => rawka_sys::Demosaic::Dht,
+            DemosaicMethod::Dcb => rawka_sys::Demosaic::Dcb,
+            DemosaicMethod::Aahd => rawka_sys::Demosaic::Aahd,
+        }
+    }
+}
+
+/// Vùng cắt, chuẩn hoá 0..1 theo khung ảnh đã xoay 90°/lật (trước khi cắt).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CropRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Default for CropRect {
+    fn default() -> Self {
+        CropRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }
+    }
+}
+
+/// Hình học: xoay 90° theo chiều kim đồng hồ `rotate90` lần, lật ngang, xoay tinh
+/// `angle` độ (dương = theo chiều kim đồng hồ) quanh tâm, rồi cắt `crop`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Geometry {
+    pub rotate90: u8,
+    pub flip_h: bool,
+    pub angle: f32,
+    pub crop: CropRect,
+}
+
+impl Geometry {
+    pub fn sanitized(mut self) -> Self {
+        fn f(v: f32, lo: f32, hi: f32, d: f32) -> f32 {
+            if v.is_finite() {
+                v.clamp(lo, hi)
+            } else {
+                d
+            }
+        }
+        self.rotate90 %= 4;
+        self.angle = f(self.angle, -45.0, 45.0, 0.0);
+        let c = &mut self.crop;
+        c.w = f(c.w, 0.01, 1.0, 1.0);
+        c.h = f(c.h, 0.01, 1.0, 1.0);
+        c.x = f(c.x, 0.0, 1.0 - c.w, 0.0);
+        c.y = f(c.y, 0.0, 1.0 - c.h, 0.0);
+        self
+    }
+
+    pub fn is_identity(&self) -> bool {
+        *self == Geometry::default()
     }
 }
 
@@ -42,6 +142,9 @@ impl EditParams {
         self.temperature = c(self.temperature, -100.0, 100.0);
         self.tint = c(self.tint, -100.0, 100.0);
         self.contrast = c(self.contrast, -100.0, 100.0);
+        self.nr_luma = c(self.nr_luma, 0.0, 100.0);
+        self.nr_chroma = c(self.nr_chroma, 0.0, 100.0);
+        self.geometry = self.geometry.sanitized();
         self
     }
 }
@@ -85,7 +188,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rawka-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let raw = dir.join("IMG_0001.CR3");
-        let p = EditParams { exposure: 1.5, temperature: 20.0, tint: -5.0, contrast: 30.0, lens_correction: true };
+        let p = EditParams {
+            exposure: 1.5,
+            temperature: 20.0,
+            tint: -5.0,
+            contrast: 30.0,
+            lens_correction: true,
+            ..Default::default()
+        };
         save_sidecar(&raw, &p).unwrap();
         assert!(dir.join("IMG_0001.CR3.rawka.json").exists());
         assert_eq!(load_sidecar(&raw), Some(p));

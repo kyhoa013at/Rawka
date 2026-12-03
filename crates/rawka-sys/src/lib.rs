@@ -80,6 +80,44 @@ pub mod ffi {
             err_len: usize,
         ) -> c_int;
         pub fn rk_has_lensfun() -> c_int;
+        pub fn rk_lens_find(
+            meta: *const rk_metadata,
+            name: *mut c_char,
+            name_len: usize,
+            err: *mut c_char,
+            err_len: usize,
+        ) -> c_int;
+        pub fn rk_lens_source_window(
+            meta: *const rk_metadata,
+            flags: i32,
+            w: i32,
+            h: i32,
+            rx: i32,
+            ry: i32,
+            rw: i32,
+            rh: i32,
+            out: *mut i32,
+            err: *mut c_char,
+            err_len: usize,
+        ) -> c_int;
+        pub fn rk_lens_correct_region(
+            src: *const f32,
+            sx: i32,
+            sy: i32,
+            sw: i32,
+            sh: i32,
+            w: i32,
+            h: i32,
+            meta: *const rk_metadata,
+            flags: i32,
+            rx: i32,
+            ry: i32,
+            rw: i32,
+            rh: i32,
+            dst: *mut f32,
+            err: *mut c_char,
+            err_len: usize,
+        ) -> c_int;
         pub fn rk_rec2020_to_srgb8(
             src: *const f32,
             dst: *mut u8,
@@ -268,6 +306,111 @@ pub fn lens_correct(img: &mut LinearImage, meta: &Metadata, flags: i32) -> Resul
     match rc {
         ffi::RK_OK => Ok(LensResult::Applied),
         ffi::RK_NO_PROFILE => Ok(LensResult::NoProfile),
+        _ => Err(err.into_error(rc)),
+    }
+}
+
+/// Vùng chữ nhật theo điểm ảnh: x, y, rộng, cao.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+fn raw_meta(meta: &Metadata) -> Option<ffi::rk_metadata> {
+    meta.raw.map(|RawMeta(m)| m)
+}
+
+/// Tra hồ sơ Lensfun. `Ok(Some(tên ống kính))` nếu có hồ sơ, `Ok(None)` nếu không có.
+pub fn lens_find(meta: &Metadata) -> Result<Option<String>, CoreError> {
+    let Some(raw) = raw_meta(meta) else { return Ok(None) };
+    let mut name = [0 as c_char; 256];
+    let mut err = ErrBuf::new();
+    let rc = unsafe { ffi::rk_lens_find(&raw, name.as_mut_ptr(), name.len(), err.ptr(), 512) };
+    match rc {
+        ffi::RK_OK => Ok(Some(cstr_field(&name))),
+        ffi::RK_NO_PROFILE => Ok(None),
+        _ => Err(err.into_error(rc)),
+    }
+}
+
+/// Cửa sổ ảnh gốc (kích thước `w`×`h`) cần đọc để tính vùng `region` của ảnh đã sửa ống kính.
+/// `Ok(None)` khi không có hồ sơ.
+pub fn lens_source_window(
+    meta: &Metadata,
+    flags: i32,
+    w: u32,
+    h: u32,
+    region: Rect,
+) -> Result<Option<Rect>, CoreError> {
+    let Some(raw) = raw_meta(meta) else { return Ok(None) };
+    let mut out = [0i32; 4];
+    let mut err = ErrBuf::new();
+    let rc = unsafe {
+        ffi::rk_lens_source_window(
+            &raw,
+            flags,
+            w as i32,
+            h as i32,
+            region.x,
+            region.y,
+            region.w,
+            region.h,
+            out.as_mut_ptr(),
+            err.ptr(),
+            512,
+        )
+    };
+    match rc {
+        ffi::RK_OK => Ok(Some(Rect { x: out[0], y: out[1], w: out[2], h: out[3] })),
+        ffi::RK_NO_PROFILE => Ok(None),
+        _ => Err(err.into_error(rc)),
+    }
+}
+
+/// Sửa lỗi ống kính cho vùng `region`, đọc từ cửa sổ `win` (dữ liệu `src`, RGB xen kẽ)
+/// của ảnh gốc kích thước `w`×`h`. Trả về `region.w*region.h*3` float, hoặc `None` nếu
+/// không có hồ sơ.
+pub fn lens_correct_region(
+    src: &[f32],
+    win: Rect,
+    w: u32,
+    h: u32,
+    meta: &Metadata,
+    flags: i32,
+    region: Rect,
+) -> Result<Option<Vec<f32>>, CoreError> {
+    let Some(raw) = raw_meta(meta) else { return Ok(None) };
+    if win.w <= 0 || win.h <= 0 || src.len() < win.w as usize * win.h as usize * 3 || region.w <= 0 || region.h <= 0 {
+        return Err(CoreError { code: ffi::RK_ERR_ARG, message: "kích thước vùng không hợp lệ".into() });
+    }
+    let mut dst = vec![0f32; region.w as usize * region.h as usize * 3];
+    let mut err = ErrBuf::new();
+    let rc = unsafe {
+        ffi::rk_lens_correct_region(
+            src.as_ptr(),
+            win.x,
+            win.y,
+            win.w,
+            win.h,
+            w as i32,
+            h as i32,
+            &raw,
+            flags,
+            region.x,
+            region.y,
+            region.w,
+            region.h,
+            dst.as_mut_ptr(),
+            err.ptr(),
+            512,
+        )
+    };
+    match rc {
+        ffi::RK_OK => Ok(Some(dst)),
+        ffi::RK_NO_PROFILE => Ok(None),
         _ => Err(err.into_error(rc)),
     }
 }

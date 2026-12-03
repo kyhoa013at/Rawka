@@ -5,14 +5,19 @@
 //! - `gpu`: xem trước thời gian thực bằng wgpu
 //! - `Engine`: phiên làm việc với một ảnh (mở, xem trước, xuất)
 
+pub mod denoise;
+pub mod geometry;
 pub mod gpu;
 pub mod params;
 pub mod pipeline;
+pub mod render;
 
-use params::EditParams;
+use denoise::NoiseSigma;
+use params::{DemosaicMethod, EditParams};
 use pipeline::DevelopConstants;
-use rawka_sys::{DecodeOptions, LensResult, LinearImage, Metadata};
+use rawka_sys::{DecodeOptions, LinearImage, Metadata};
 use rayon::prelude::*;
+use render::{Level, Region};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,6 +26,10 @@ pub use rawka_sys::{has_lensfun, version as core_version};
 
 /// Cạnh dài tối đa của ảnh xem trước.
 pub const PREVIEW_MAX_EDGE: u32 = 2048;
+/// Giới hạn số điểm ảnh của một vùng xem chi tiết (tránh yêu cầu vô lý từ giao diện).
+pub const REGION_MAX_PIXELS: u64 = 24_000_000;
+/// Số hàng mỗi dải khi xuất file (giới hạn bộ nhớ đệm của giảm nhiễu/sửa ống kính).
+const EXPORT_STRIP_ROWS: u32 = 512;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -34,6 +43,8 @@ pub enum EngineError {
     NoImage,
     #[error("lỗi GPU: {0}")]
     Gpu(String),
+    #[error("tham số không hợp lệ: {0}")]
+    Invalid(String),
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -65,6 +76,9 @@ pub struct OpenInfo {
     pub height: u32,
     pub params: EditParams,
     pub decode_ms: u128,
+    pub lens_status: LensStatus,
+    /// Tên ống kính khớp trong cơ sở dữ liệu Lensfun.
+    pub lens_profile: Option<String>,
 }
 
 pub struct PreviewFrame {
@@ -76,24 +90,67 @@ pub struct PreviewFrame {
 struct Session {
     path: PathBuf,
     meta: Metadata,
+    demosaic: DemosaicMethod,
     full: Arc<LinearImage>,
     preview: LinearImage,
-    preview_lens: Option<LinearImage>,
+    /// Kích thước gốc / kích thước ảnh xem trước.
+    preview_factor: f64,
+    noise_full: Option<NoiseSigma>,
+    noise_preview: NoiseSigma,
     lens_status: LensStatus,
+    lens_profile: Option<String>,
+    /// Ảnh xem trước tuyến tính đã qua giảm nhiễu/ống kính/hình học, theo khoá tham số.
+    preview_cache: Option<(String, Arc<LinearImage>)>,
+    /// Vùng chi tiết gần nhất (xem 100%).
+    detail_cache: Option<(String, Arc<LinearImage>)>,
+}
+
+impl Session {
+    fn noise_full(&mut self) -> NoiseSigma {
+        let full = &self.full;
+        *self
+            .noise_full
+            .get_or_insert_with(|| denoise::estimate_noise(&full.data, full.width as usize, full.height as usize))
+    }
+}
+
+/// Khoá cho phần "nền" của ảnh (mọi thứ trước develop). Đổi khoá thì phải tính lại nền.
+fn base_key(p: &EditParams) -> String {
+    serde_json::to_string(&(
+        &p.geometry,
+        p.lens_correction,
+        p.lens_distortion,
+        p.lens_tca,
+        p.lens_vignetting,
+        p.nr_luma,
+        p.nr_chroma,
+        p.demosaic,
+    ))
+    .unwrap_or_default()
+}
+
+fn decode(path: &Path, demosaic: DemosaicMethod) -> Result<(LinearImage, Metadata)> {
+    let path_str = path.to_str().ok_or_else(|| std::io::Error::other("đường dẫn không phải UTF-8"))?;
+    let opts = DecodeOptions { half_size: false, demosaic: demosaic.to_core() };
+    Ok(rawka_sys::decode_file(path_str, opts)?)
+}
+
+fn develop_cpu(lin: &LinearImage, consts: &DevelopConstants) -> PreviewFrame {
+    PreviewFrame { width: lin.width, height: lin.height, rgba: pipeline::render_rgba8_cpu(&lin.data, consts) }
 }
 
 pub struct Engine {
     gpu: Option<gpu::GpuDevelop>,
     session: Option<Session>,
-    /// Ảnh nào đang nằm trên GPU: Some(false) = gốc, Some(true) = đã sửa ống kính.
-    gpu_base: Option<bool>,
+    /// Khoá của ảnh nền đang nằm trên GPU.
+    gpu_key: Option<String>,
 }
 
 impl Engine {
     /// Tạo engine. `use_gpu = false` buộc dùng CPU (hữu ích khi gỡ lỗi / CI).
     pub fn new(use_gpu: bool) -> Self {
         let gpu = if use_gpu { gpu::GpuDevelop::new() } else { None };
-        Engine { gpu, session: None, gpu_base: None }
+        Engine { gpu, session: None, gpu_key: None }
     }
 
     pub fn backend_name(&self) -> String {
@@ -107,17 +164,27 @@ impl Engine {
         self.session.as_ref().map_or(LensStatus::Unknown, |s| s.lens_status)
     }
 
-    /// Mở file RAW: giải mã toàn bộ, tạo ảnh xem trước, đọc sidecar nếu có.
+    /// Mở file RAW: giải mã toàn bộ (theo thuật toán demosaic trong sidecar), tạo ảnh xem
+    /// trước, tra hồ sơ ống kính.
     pub fn open(&mut self, path: &Path) -> Result<OpenInfo> {
         let t0 = std::time::Instant::now();
-        let path_str = path.to_str().ok_or_else(|| std::io::Error::other("đường dẫn không phải UTF-8"))?;
-        let (full, meta) = rawka_sys::decode_file(path_str, DecodeOptions::default())?;
-        let decode_ms = t0.elapsed().as_millis();
-        let preview = downscale(&full, PREVIEW_MAX_EDGE);
         let params = params::load_sidecar(path).unwrap_or_default();
-        let lens_status = if has_lensfun() { LensStatus::Unknown } else { LensStatus::Unsupported };
+        let (full, meta) = decode(path, params.demosaic)?;
+        let decode_ms = t0.elapsed().as_millis();
+        let (lens_status, lens_profile) = if !has_lensfun() {
+            (LensStatus::Unsupported, None)
+        } else {
+            match rawka_sys::lens_find(&meta) {
+                Ok(Some(name)) => (LensStatus::Available, Some(name)),
+                Ok(None) => (LensStatus::NoProfile, None),
+                Err(e) => {
+                    log::warn!("tra hồ sơ ống kính lỗi: {e}");
+                    (LensStatus::NoProfile, None)
+                }
+            }
+        };
         let info = OpenInfo {
-            path: path_str.to_string(),
+            path: path.to_string_lossy().into_owned(),
             file_name: path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
             make: meta.make.clone(),
             model: meta.model.clone(),
@@ -128,82 +195,161 @@ impl Engine {
             focal_mm: meta.focal_mm,
             width: full.width,
             height: full.height,
-            params,
+            params: params.clone(),
             decode_ms,
-        };
-        self.session = Some(Session {
-            path: path.to_path_buf(),
-            meta,
-            full: Arc::new(full),
-            preview,
-            preview_lens: None,
             lens_status,
-        });
-        self.gpu_base = None;
+            lens_profile: lens_profile.clone(),
+        };
+        self.session =
+            Some(Self::make_session(path.to_path_buf(), full, meta, params.demosaic, lens_status, lens_profile));
+        self.gpu_key = None;
         Ok(info)
     }
 
-    /// Tạo ảnh xem trước với tham số hiện tại.
-    pub fn render_preview(&mut self, params: &EditParams) -> Result<PreviewFrame> {
-        let params = params.sanitized();
-        let want_lens = params.lens_correction && self.ensure_preview_lens()?;
+    fn make_session(
+        path: PathBuf,
+        full: LinearImage,
+        meta: Metadata,
+        demosaic: DemosaicMethod,
+        lens_status: LensStatus,
+        lens_profile: Option<String>,
+    ) -> Session {
+        let preview = downscale(&full, PREVIEW_MAX_EDGE);
+        let preview_factor = full.width as f64 / preview.width.max(1) as f64;
+        let noise_preview = denoise::estimate_noise(&preview.data, preview.width as usize, preview.height as usize);
+        Session {
+            path,
+            meta,
+            demosaic,
+            full: Arc::new(full),
+            preview,
+            preview_factor,
+            noise_full: None,
+            noise_preview,
+            lens_status,
+            lens_profile,
+            preview_cache: None,
+            detail_cache: None,
+        }
+    }
+
+    /// Giải mã lại nếu thuật toán demosaic thay đổi.
+    fn ensure_demosaic(&mut self, m: DemosaicMethod) -> Result<()> {
         let s = self.session.as_ref().ok_or(EngineError::NoImage)?;
-        let base = if want_lens { s.preview_lens.as_ref().unwrap_or(&s.preview) } else { &s.preview };
-        let consts = DevelopConstants::from_params(&params);
+        if s.demosaic == m {
+            return Ok(());
+        }
+        let (full, meta) = decode(&s.path, m)?;
+        let s = self.session.take().ok_or(EngineError::NoImage)?;
+        self.session = Some(Self::make_session(s.path, full, meta, m, s.lens_status, s.lens_profile));
+        self.gpu_key = None;
+        Ok(())
+    }
+
+    /// Kích thước ảnh đầu ra (sau cắt/xoay) ở độ phân giải gốc.
+    pub fn output_dims(&self, params: &EditParams) -> Result<(u32, u32)> {
+        let s = self.session.as_ref().ok_or(EngineError::NoImage)?;
+        Ok(geometry::output_dims(s.full.width, s.full.height, &params.geometry))
+    }
+
+    /// Tạo ảnh xem trước (cạnh dài <= PREVIEW_MAX_EDGE) của toàn bộ ảnh đầu ra.
+    pub fn render_preview(&mut self, params: &EditParams) -> Result<PreviewFrame> {
+        let p = params.clone().sanitized();
+        self.ensure_demosaic(p.demosaic)?;
+        let key = base_key(&p);
+        let s = self.session.as_mut().ok_or(EngineError::NoImage)?;
+        let base = match &s.preview_cache {
+            Some((k, img)) if *k == key => Arc::clone(img),
+            _ => {
+                let (fw, fh) = (s.full.width, s.full.height);
+                let (ow, oh) = geometry::output_dims(fw, fh, &p.geometry);
+                let sp = (PREVIEW_MAX_EDGE as f64 / ow.max(oh) as f64).min(1.0);
+                let pw = ((ow as f64 * sp).round() as u32).max(1);
+                let ph = ((oh as f64 * sp).round() as u32).max(1);
+                let region = Region { x: 0.0, y: 0.0, out_w: pw, out_h: ph, scale: pw as f64 / ow as f64 };
+                // Vùng cắt nhỏ: ảnh xem trước thu nhỏ không đủ chi tiết, lấy từ ảnh gốc.
+                let img = if sp * s.preview_factor > 1.5 {
+                    let noise = s.noise_full();
+                    let lvl = Level { img: &s.full, factor: 1.0, noise };
+                    render::render_linear(&lvl, fw, fh, &s.meta, &p, region)?
+                } else {
+                    let lvl = Level { img: &s.preview, factor: s.preview_factor, noise: s.noise_preview };
+                    render::render_linear(&lvl, fw, fh, &s.meta, &p, region)?
+                };
+                let img = Arc::new(img);
+                s.preview_cache = Some((key.clone(), Arc::clone(&img)));
+                img
+            }
+        };
+        let consts = DevelopConstants::from_params(&p);
 
         if let Some(gpu) = self.gpu.as_mut() {
-            if self.gpu_base != Some(want_lens) {
+            if self.gpu_key.as_deref() != Some(key.as_str()) {
                 gpu.load(&base.data, base.width, base.height).map_err(EngineError::Gpu)?;
-                self.gpu_base = Some(want_lens);
+                self.gpu_key = Some(key);
             }
             match gpu.render(&consts) {
                 Ok(rgba) => return Ok(PreviewFrame { width: base.width, height: base.height, rgba }),
                 Err(e) => log::warn!("GPU lỗi, chuyển sang CPU: {e}"),
             }
         }
-        let rgba = pipeline::render_rgba8_cpu(&base.data, &consts);
-        Ok(PreviewFrame { width: base.width, height: base.height, rgba })
+        Ok(develop_cpu(&base, &consts))
     }
 
-    /// Tính bản xem trước đã sửa ống kính (một lần). Trả về true nếu có hồ sơ.
-    fn ensure_preview_lens(&mut self) -> Result<bool> {
+    /// Kết xuất một vùng của ảnh đầu ra từ ảnh gốc (xem 100% / phóng to).
+    ///
+    /// (x, y): góc trên-trái theo điểm ảnh gốc của ảnh đầu ra; (w, h): kích thước kết quả;
+    /// scale: số điểm kết quả trên một điểm ảnh gốc (1 = 100%).
+    pub fn render_region(
+        &mut self,
+        params: &EditParams,
+        x: f64,
+        y: f64,
+        w: u32,
+        h: u32,
+        scale: f64,
+    ) -> Result<PreviewFrame> {
+        if w == 0 || h == 0 || w as u64 * h as u64 > REGION_MAX_PIXELS || !(scale > 0.0 && scale <= 16.0) {
+            return Err(EngineError::Invalid(format!("vùng {w}×{h} @ {scale}")));
+        }
+        let p = params.clone().sanitized();
+        self.ensure_demosaic(p.demosaic)?;
         let s = self.session.as_mut().ok_or(EngineError::NoImage)?;
-        match s.lens_status {
-            LensStatus::Available => return Ok(true),
-            LensStatus::NoProfile | LensStatus::Unsupported => return Ok(false),
-            LensStatus::Unknown => {}
-        }
-        let mut img = LinearImage { width: s.preview.width, height: s.preview.height, data: s.preview.data.clone() };
-        match rawka_sys::lens_correct(&mut img, &s.meta, LENS_ALL)? {
-            LensResult::Applied => {
-                s.preview_lens = Some(img);
-                s.lens_status = LensStatus::Available;
-                Ok(true)
+        let key = format!("{}|{x:.3},{y:.3},{w},{h},{scale:.6}", base_key(&p));
+        let base = match &s.detail_cache {
+            Some((k, img)) if *k == key => Arc::clone(img),
+            _ => {
+                let noise = s.noise_full();
+                let lvl = Level { img: &s.full, factor: 1.0, noise };
+                let region = Region { x, y, out_w: w, out_h: h, scale };
+                let img = Arc::new(render::render_linear(&lvl, s.full.width, s.full.height, &s.meta, &p, region)?);
+                s.detail_cache = Some((key, Arc::clone(&img)));
+                img
             }
-            LensResult::NoProfile => {
-                s.lens_status = LensStatus::NoProfile;
-                Ok(false)
-            }
-        }
+        };
+        Ok(develop_cpu(&base, &DevelopConstants::from_params(&p)))
     }
 
     /// Lưu tham số vào sidecar cạnh file RAW.
     pub fn save_params(&self, params: &EditParams) -> Result<()> {
         let s = self.session.as_ref().ok_or(EngineError::NoImage)?;
-        params::save_sidecar(&s.path, &params.sanitized())?;
+        params::save_sidecar(&s.path, &params.clone().sanitized())?;
         Ok(())
     }
 
     /// Xuất JPEG độ phân giải đầy đủ (sRGB, nhúng ICC). Chạy trên CPU với cùng toán học như xem trước.
-    pub fn export_jpeg(&self, params: &EditParams, out: &Path, quality: u8) -> Result<()> {
-        let (full, meta) = self.export_source()?;
-        export_jpeg(&full, &meta, params, out, quality)
+    pub fn export_jpeg(&mut self, params: &EditParams, out: &Path, quality: u8) -> Result<()> {
+        let src = self.export_source(params)?;
+        export_jpeg(&src, params, out, quality)
     }
 
-    /// Ảnh gốc độ phân giải đầy đủ + metadata, để xuất file mà không giữ khoá Engine.
-    pub fn export_source(&self) -> Result<(Arc<LinearImage>, Metadata)> {
-        let s = self.session.as_ref().ok_or(EngineError::NoImage)?;
-        Ok((Arc::clone(&s.full), s.meta.clone()))
+    /// Ảnh gốc + metadata để xuất file mà không giữ khoá Engine (giải mã lại trước nếu
+    /// thuật toán demosaic trong `params` khác ảnh đang mở).
+    pub fn export_source(&mut self, params: &EditParams) -> Result<ExportSource> {
+        self.ensure_demosaic(params.demosaic)?;
+        let s = self.session.as_mut().ok_or(EngineError::NoImage)?;
+        let noise = if params.nr_luma > 0.0 || params.nr_chroma > 0.0 { s.noise_full() } else { [0.0; 3] };
+        Ok(ExportSource { full: Arc::clone(&s.full), meta: s.meta.clone(), noise })
     }
 
     pub fn current_path(&self) -> Option<&Path> {
@@ -211,34 +357,40 @@ impl Engine {
     }
 }
 
-const LENS_ALL: i32 =
-    rawka_sys::ffi::RK_LENS_DISTORTION | rawka_sys::ffi::RK_LENS_TCA | rawka_sys::ffi::RK_LENS_VIGNETTING;
+/// Dữ liệu cần để xuất file.
+pub struct ExportSource {
+    pub full: Arc<LinearImage>,
+    pub meta: Metadata,
+    pub noise: NoiseSigma,
+}
 
-/// Xử lý ảnh đầy đủ rồi ghi JPEG.
-pub fn export_jpeg(full: &LinearImage, meta: &Metadata, params: &EditParams, out: &Path, quality: u8) -> Result<()> {
+/// Xử lý ảnh đầy đủ theo dải rồi ghi JPEG.
+pub fn export_jpeg(src: &ExportSource, params: &EditParams, out: &Path, quality: u8) -> Result<()> {
     use image::codecs::jpeg::JpegEncoder;
     use image::ImageEncoder;
 
-    let params = params.sanitized();
-    let mut data = full.data.clone();
-    if params.lens_correction && has_lensfun() {
-        let mut img = LinearImage { width: full.width, height: full.height, data };
-        rawka_sys::lens_correct(&mut img, meta, LENS_ALL)?;
-        data = img.data;
+    let p = params.clone().sanitized();
+    let full = &src.full;
+    let (ow, oh) = geometry::output_dims(full.width, full.height, &p.geometry);
+    let consts = DevelopConstants::from_params(&p);
+    let lvl = Level { img: full, factor: 1.0, noise: src.noise };
+    let mut srgb = vec![0u8; ow as usize * oh as usize * 3];
+    for (k, chunk) in srgb.chunks_mut(ow as usize * 3 * EXPORT_STRIP_ROWS as usize).enumerate() {
+        let rows = (chunk.len() / (ow as usize * 3)) as u32;
+        let region = Region { x: 0.0, y: (k as u32 * EXPORT_STRIP_ROWS) as f64, out_w: ow, out_h: rows, scale: 1.0 };
+        let mut lin = render::render_linear(&lvl, full.width, full.height, &src.meta, &p, region)?;
+        lin.data.par_chunks_mut(3).for_each(|px| {
+            let d = consts.apply([px[0], px[1], px[2]]);
+            px.copy_from_slice(&d);
+        });
+        chunk.copy_from_slice(&rawka_sys::rec2020_to_srgb8(&lin.data)?);
     }
-    let consts = DevelopConstants::from_params(&params);
-    data.par_chunks_mut(3).for_each(|p| {
-        let d = consts.apply([p[0], p[1], p[2]]);
-        p.copy_from_slice(&d);
-    });
-    let srgb = rawka_sys::rec2020_to_srgb8(&data)?;
-    drop(data);
 
     let file = std::fs::File::create(out)?;
     let mut writer = std::io::BufWriter::new(file);
     let mut enc = JpegEncoder::new_with_quality(&mut writer, quality.clamp(1, 100));
     let _ = enc.set_icc_profile(rawka_sys::srgb_icc());
-    enc.write_image(&srgb, full.width, full.height, image::ExtendedColorType::Rgb8)?;
+    enc.write_image(&srgb, ow, oh, image::ExtendedColorType::Rgb8)?;
     Ok(())
 }
 
@@ -297,7 +449,7 @@ mod tests {
             temperature: 30.0,
             tint: -10.0,
             contrast: 40.0,
-            lens_correction: false,
+            ..Default::default()
         });
         let g = gpu.render(&c).unwrap();
         let cpu = pipeline::render_rgba8_cpu(&data, &c);

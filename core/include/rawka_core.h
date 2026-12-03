@@ -84,6 +84,26 @@ float* rk_image_data(rk_image* img);
 int rk_lens_correct(float* rgb, int32_t width, int32_t height,
                     const rk_metadata* meta, int32_t flags,
                     char* err, size_t err_len);
+/*
+ * Tra hồ sơ ống kính. Ghi tên ống kính khớp trong Lensfun vào `name`.
+ * Trả về RK_OK, RK_NO_PROFILE hoặc RK_ERR_UNSUPPORTED.
+ */
+int rk_lens_find(const rk_metadata* meta, char* name, size_t name_len, char* err, size_t err_len);
+
+/*
+ * Sửa lỗi ống kính theo vùng (dùng cho xem 100% và xuất theo dải).
+ *
+ * Ảnh gốc có kích thước w×h. Vùng đã sửa cần tính là [rx, rx+rw) × [ry, ry+rh).
+ * rk_lens_source_window cho biết cửa sổ ảnh gốc cần đọc: out = {x, y, rộng, cao}, đã kẹp
+ * trong ảnh. rk_lens_correct_region đọc cửa sổ đó (src trỏ tới điểm (sx, sy), kích thước
+ * sw×sh, RGB xen kẽ, có thể đã qua giảm nhiễu) và ghi rw*rh*3 float vào dst.
+ */
+int rk_lens_source_window(const rk_metadata* meta, int32_t flags, int32_t w, int32_t h, int32_t rx, int32_t ry,
+                          int32_t rw, int32_t rh, int32_t* out, char* err, size_t err_len);
+int rk_lens_correct_region(const float* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh, int32_t w, int32_t h,
+                           const rk_metadata* meta, int32_t flags, int32_t rx, int32_t ry, int32_t rw, int32_t rh,
+                           float* dst, char* err, size_t err_len);
+
 /* 1 nếu bản build có Lensfun. */
 int rk_has_lensfun(void);
 
