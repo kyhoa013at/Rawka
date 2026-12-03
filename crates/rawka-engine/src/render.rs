@@ -158,6 +158,10 @@ pub fn render_linear(
                     let u = region.x + (i as f64 + (sx as f64 + 0.5) / ss as f64) / region.scale;
                     let v = region.y + (j as f64 + (sy as f64 + 0.5) / ss as f64) / region.scale;
                     let (x, y) = gm.to_source(u, v);
+                    // Ngoài ảnh (góc trống khi xoay tinh, thấy trong chế độ cắt): để đen.
+                    if x < -0.5 || y < -0.5 || x > full_w as f64 + 0.5 || y > full_h as f64 + 0.5 {
+                        continue;
+                    }
                     bilinear(&base, bw, bh, x / f - 0.5 - origin.x as f64, y / f - 0.5 - origin.y as f64, &mut acc);
                 }
             }

@@ -6,12 +6,16 @@
 //! Lệnh nặng (giải mã, xuất file) chạy trên luồng riêng (spawn_blocking) để
 //! không chặn giao diện.
 
-use rawka_engine::{params::EditParams, Engine, LensStatus, OpenInfo, PreviewFrame};
+use rawka_engine::{
+    params::{EditParams, HistoryEntry},
+    presets::{self, Preset},
+    Engine, LensStatus, OpenInfo, PreviewFrame,
+};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::ipc::Response;
-use tauri::State;
+use tauri::{Manager, State};
 
 type SharedEngine = Arc<Mutex<Engine>>;
 
@@ -99,8 +103,69 @@ async fn lens_status(engine: State<'_, SharedEngine>) -> Result<LensStatus, Stri
 }
 
 #[tauri::command]
-async fn save_params(params: EditParams, engine: State<'_, SharedEngine>) -> Result<(), String> {
-    lock(&engine)?.save_params(&params).map_err(|e| e.to_string())
+async fn save_params(
+    params: EditParams,
+    history: Option<Vec<HistoryEntry>>,
+    history_index: Option<usize>,
+    engine: State<'_, SharedEngine>,
+) -> Result<(), String> {
+    let e = lock(&engine)?;
+    match history {
+        Some(h) => {
+            let idx = history_index.unwrap_or(h.len().saturating_sub(1));
+            e.save_params_with_history(&params, h, idx)
+        }
+        None => e.save_params(&params),
+    }
+    .map_err(|e| e.to_string())
+}
+
+fn presets_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_config_dir().map_err(|e| e.to_string())?.join("presets"))
+}
+
+#[tauri::command]
+fn list_presets(app: tauri::AppHandle) -> Result<Vec<Preset>, String> {
+    Ok(presets::list(&presets_dir(&app)?))
+}
+
+#[tauri::command]
+fn save_preset(
+    name: String,
+    params: serde_json::Map<String, serde_json::Value>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    presets::save(&presets_dir(&app)?, &Preset { name, params }).map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_preset(name: String, app: tauri::AppHandle) -> Result<(), String> {
+    presets::delete(&presets_dir(&app)?, &name).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+struct ApplyResult {
+    applied: usize,
+    /// (đường dẫn, lỗi)
+    failed: Vec<(String, String)>,
+}
+
+/// Áp preset cho nhiều file RAW: chỉ ghi sidecar, không cần giải mã ảnh.
+#[tauri::command]
+async fn apply_preset_to_files(name: String, paths: Vec<String>, app: tauri::AppHandle) -> Result<ApplyResult, String> {
+    let dir = presets_dir(&app)?;
+    blocking(move || {
+        let preset = presets::find(&dir, &name).ok_or_else(|| format!("không có preset \"{name}\""))?;
+        let mut res = ApplyResult { applied: 0, failed: Vec::new() };
+        for p in paths {
+            match presets::apply_to_file(&PathBuf::from(&p), &preset) {
+                Ok(()) => res.applied += 1,
+                Err(e) => res.failed.push((p, e.to_string())),
+            }
+        }
+        Ok(res)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -148,6 +213,10 @@ fn main() {
             render_region,
             lens_status,
             save_params,
+            list_presets,
+            save_preset,
+            delete_preset,
+            apply_preset_to_files,
             export_jpeg
         ])
         .run(tauri::generate_context!())

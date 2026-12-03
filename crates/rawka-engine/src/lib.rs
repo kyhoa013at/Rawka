@@ -10,10 +10,11 @@ pub mod geometry;
 pub mod gpu;
 pub mod params;
 pub mod pipeline;
+pub mod presets;
 pub mod render;
 
 use denoise::NoiseSigma;
-use params::{DemosaicMethod, EditParams};
+use params::{DemosaicMethod, EditParams, HistoryEntry};
 use pipeline::DevelopConstants;
 use rawka_sys::{DecodeOptions, LinearImage, Metadata};
 use rayon::prelude::*;
@@ -79,6 +80,9 @@ pub struct OpenInfo {
     pub lens_status: LensStatus,
     /// Tên ống kính khớp trong cơ sở dữ liệu Lensfun.
     pub lens_profile: Option<String>,
+    /// Lịch sử chỉnh sửa đọc từ sidecar (rỗng nếu chưa có).
+    pub history: Vec<HistoryEntry>,
+    pub history_index: usize,
 }
 
 pub struct PreviewFrame {
@@ -168,7 +172,9 @@ impl Engine {
     /// trước, tra hồ sơ ống kính.
     pub fn open(&mut self, path: &Path) -> Result<OpenInfo> {
         let t0 = std::time::Instant::now();
-        let params = params::load_sidecar(path).unwrap_or_default();
+        let sidecar = params::load_sidecar_full(path);
+        let params = sidecar.as_ref().map(|s| s.params.clone()).unwrap_or_default();
+        let (history, history_index) = sidecar.map(|s| (s.history, s.history_index)).unwrap_or_default();
         let (full, meta) = decode(path, params.demosaic)?;
         let decode_ms = t0.elapsed().as_millis();
         let (lens_status, lens_profile) = if !has_lensfun() {
@@ -199,6 +205,8 @@ impl Engine {
             decode_ms,
             lens_status,
             lens_profile: lens_profile.clone(),
+            history,
+            history_index,
         };
         self.session =
             Some(Self::make_session(path.to_path_buf(), full, meta, params.demosaic, lens_status, lens_profile));
@@ -330,10 +338,22 @@ impl Engine {
         Ok(develop_cpu(&base, &DevelopConstants::from_params(&p)))
     }
 
-    /// Lưu tham số vào sidecar cạnh file RAW.
+    /// Lưu tham số vào sidecar cạnh file RAW (giữ lịch sử đã có).
     pub fn save_params(&self, params: &EditParams) -> Result<()> {
         let s = self.session.as_ref().ok_or(EngineError::NoImage)?;
         params::save_sidecar(&s.path, &params.clone().sanitized())?;
+        Ok(())
+    }
+
+    /// Lưu tham số kèm lịch sử chỉnh sửa.
+    pub fn save_params_with_history(
+        &self,
+        params: &EditParams,
+        history: Vec<HistoryEntry>,
+        history_index: usize,
+    ) -> Result<()> {
+        let s = self.session.as_ref().ok_or(EngineError::NoImage)?;
+        params::save_sidecar_with_history(&s.path, &params.clone().sanitized(), history, history_index)?;
         Ok(())
     }
 

@@ -8,19 +8,25 @@
 - Giao diện Tauri kiểu Lightroom: histogram, điều hướng, lịch sử (nhấp để quay lại), trước/sau, kéo thả
 - Xuất JPEG độ phân giải đầy đủ
 
+## Đã có (v0.2)
+
+- Demosaic RCD tự cài đặt (mặc định), thêm DCB/AAHD của LibRaw
+- Kết xuất theo vùng: giảm nhiễu -> Lensfun theo vùng -> cắt/xoay, dùng chung cho xem trước, xem 100%, xuất
+- Xem 100% từ ảnh gốc (lớp chi tiết phủ lên vùng đang nhìn)
+- Cắt, xoay 90°, lật, thẳng ảnh, tỉ lệ khung; bật/tắt từng phần hiệu chỉnh ống kính, hiện hồ sơ Lensfun khớp
+- Giảm nhiễu độ sáng/màu (wavelet)
+- Lịch sử chỉnh sửa lưu trong sidecar (v2), Ctrl+Z/Ctrl+Shift+Z; preset áp cho ảnh đang mở hoặc nhiều file RAW
+
 ## Tiếp theo (gợi ý theo thứ tự)
 
-1. **Demosaic RCD** trong `core/src/demosaic_rcd.cpp`: tự demosaic từ dữ liệu Bayer của LibRaw
-   (`imgdata.rawdata`) thay vì `dcraw_process`; sau đó **AMaZE**. Lưu ý giấy phép (mã gốc GPL-3).
-   Kèm X-Trans (Markesteijn) cho Fujifilm.
+1. **Demosaic**: AMaZE (cần cài đặt riêng vì bản có sẵn là GPL-3); demosaic X-Trans riêng.
+   Giảm nhiễu nâng cao (non-local means trên GPU), thẳng ảnh tự động bằng phát hiện đường.
 2. **Hồ sơ DNG/DCP**: đọc ColorMatrix1/2 + ForwardMatrix, nội suy theo nhiệt độ màu; HueSatMap /
    LookTable (3D LUT) trên GPU. Cân trắng tuyệt đối theo Kelvin thay vì tương đối.
 3. **Khôi phục vùng cháy** (highlight reconstruction) trước khi cắt.
-4. **Thêm công cụ**: vùng sáng/tối, trắng/đen, đường cong tông, HSL, vibrance/saturation, độ nét,
-   giảm nhiễu, cắt/xoay/thẳng ảnh.
+4. **Thêm công cụ**: vibrance/saturation, độ nét, mặt nạ cục bộ.
 5. **Sigmoid giữ sắc độ** (hue-preserving) thay cho áp dụng từng kênh.
-6. **Hiển thị trực tiếp trên surface wgpu** (không đọc ngược RGBA về CPU), zoom 1:1 với
-   ô (tile) độ phân giải đầy đủ.
+6. **Hiển thị trực tiếp trên surface wgpu** (không đọc ngược RGBA về CPU); chạy cả vùng 100% trên GPU.
 7. **Thư viện ảnh**: quét thư mục, thumbnail nhúng trong RAW, catalog SQLite, sao/nhãn màu.
 8. **Xuất**: TIFF 16-bit, Display P3/Adobe RGB, đổi kích thước, xuất hàng loạt.
 9. **Bộ nhớ**: lưu ảnh làm việc dạng f16 hoặc theo ô để xử lý ảnh 60–100 MP.

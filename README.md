@@ -6,9 +6,10 @@ Trình chỉnh ảnh RAW cho desktop (Windows, macOS, Linux), bố cục kiểu 
 **không phá huỷ**: ảnh gốc không bao giờ bị ghi đè, mọi thay đổi chỉ là tham số được lưu
 trong file sidecar `<tên ảnh>.rawka.json` đặt cạnh file RAW.
 
-> Trạng thái: **khung dự án + MVP**. Đã có: mở RAW, cân bằng trắng (nhiệt độ/tint),
-> phơi sáng, tương phản, hiệu chỉnh ống kính (Lensfun), xem trước thời gian thực trên GPU,
-> xuất JPEG sRGB độ phân giải đầy đủ. Xem [docs/ROADMAP.md](docs/ROADMAP.md).
+> Trạng thái: **khung dự án + MVP**. Đã có: mở RAW, demosaic RCD, cân bằng trắng (nhiệt độ/tint),
+> phơi sáng, tương phản, hiệu chỉnh ống kính (Lensfun, bật/tắt từng phần), cắt/xoay/lật/thẳng ảnh,
+> giảm nhiễu độ sáng/màu, xem trước thời gian thực trên GPU, xem 100% từ ảnh gốc, lịch sử lưu trong
+> sidecar, preset áp cho nhiều ảnh, xuất JPEG sRGB độ phân giải đầy đủ. Xem [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Kiến trúc
 
@@ -51,23 +52,46 @@ build, nên build trên Windows đơn giản hơn. Khi API lớn dần có thể
 Mọi xử lý diễn ra trên dữ liệu **tuyến tính, float, không gian Rec.2020** (gam rộng, không
 cắt màu bão hoà):
 
-1. **Giải mã** (LibRaw): trừ mức đen, cân trắng "as shot", demosaic (AHD mặc định, DHT tuỳ
-   chọn), xuất camera RGB tuyến tính 16-bit.
+1. **Giải mã** (LibRaw): trừ mức đen, cân trắng "as shot", demosaic, xuất camera RGB tuyến tính
+   16-bit. Demosaic mặc định là **RCD** (Ratio Corrected Demosaicing) do Rawka tự cài đặt
+   (`core/src/demosaic_rcd.cpp`, đa luồng theo ô, gắn vào LibRaw qua callback `interpolate_bayer`);
+   có thể chọn AHD, DCB, DHT, AAHD của LibRaw. X-Trans dùng Markesteijn 3 lượt.
 2. **Ma trận màu** (C++, float): camera RGB → sRGB tuyến tính (ma trận của LibRaw, từ
    ColorMatrix của DNG/Adobe) → Rec.2020. Đây là chỗ sẽ cắm hồ sơ **DNG/DCP** (ForwardMatrix,
    HueSatMap, LookTable).
-3. **Hiệu chỉnh ống kính** (Lensfun, tuỳ chọn): tối góc, quang sai màu ngang, méo hình.
-4. **Develop** (Rust/WGSL, cùng một công thức):
+3. **Giảm nhiễu** (tuỳ chọn, `denoise.rs`): wavelet à trous 5 mức trên miền ổn định phương sai,
+   tách độ sáng/màu, ngưỡng theo nhiễu ước lượng (MAD) của ảnh.
+4. **Hiệu chỉnh ống kính** (Lensfun, tuỳ chọn): tối góc, quang sai màu ngang, méo hình; tính
+   theo vùng (`rk_lens_correct_region`) nên dùng được cho cả xem 100% và xuất theo dải.
+5. **Hình học** (`geometry.rs`): xoay 90°, lật, thẳng ảnh (xoay tinh), cắt.
+6. **Develop** (Rust/WGSL, cùng một công thức):
    - cân bằng trắng tương đối: thích nghi sắc Bradford theo quỹ tích Planck (thang mired);
    - phơi sáng: nhân `2^EV`;
    - tone mapping **sigmoid** `y = a·xᶜ/(xᶜ+k)`, neo xám cảnh 0.12 → xám 18% màn hình và
      trắng cảm biến → trắng màn hình; thanh Tương phản điều khiển độ dốc `c`.
-5. **Đầu ra**: xem trước = ma trận Rec.2020→sRGB + OETF sRGB trên GPU; xuất file = LittleCMS
+7. **Đầu ra**: xem trước = ma trận Rec.2020→sRGB + OETF sRGB trên GPU; xuất file = LittleCMS
    (Rec.2020 tuyến tính → sRGB 8-bit), JPEG có nhúng ICC sRGB.
 
-Xem trước dùng ảnh thu nhỏ (cạnh dài ≤ 2048 px) nằm sẵn trên GPU; kéo thanh trượt chỉ cập
-nhật uniform và chạy lại compute shader. Không có GPU thì tự chuyển sang đường CPU (rayon).
-Test `cpu_and_gpu_agree` đảm bảo hai đường lệch nhau không quá 1/255.
+Bước 3–5 đi qua một hàm chung `render::render_linear(mức nguồn, vùng đầu ra)`: ảnh xem trước
+(cạnh dài ≤ 2048 px, nguồn là ảnh thu nhỏ), vùng xem 100% (nguồn là ảnh gốc) và file xuất
+(ảnh gốc, theo dải 512 hàng) chỉ khác mức nguồn và vùng. Kết quả được cache theo tham số hình
+học/ống kính/nhiễu, nên kéo thanh trượt develop chỉ cập nhật uniform và chạy lại compute shader
+trên GPU. Không có GPU thì tự chuyển sang đường CPU (rayon). Test `cpu_and_gpu_agree` đảm bảo hai
+đường lệch nhau không quá 1/255.
+
+**Xem 100%**: khi phóng to quá độ phân giải của ảnh xem trước, giao diện xin lệnh
+`render_region` cho đúng vùng đang nhìn thấy (đã làm tròn theo lưới 16 px) và phủ lên trên; 100%
+nghĩa là một điểm ảnh gốc trên một điểm màn hình thật (đã tính `devicePixelRatio`).
+
+### Sidecar, lịch sử, preset
+
+- Sidecar `<ảnh>.rawka.json` (phiên bản 2) lưu `params`, `history` (tối đa 200 bước, mỗi bước có
+  nhãn và toàn bộ tham số) và `history_index`. Mở lại ảnh là có lại lịch sử; Ctrl+Z / Ctrl+Shift+Z
+  đi lùi/tiến. Sidecar phiên bản 1 vẫn đọc được.
+- Preset lưu trong thư mục cấu hình của ứng dụng (`<thư mục cấu hình>/io.github.kyhoa013at.rawka/presets/*.json`), chỉ chứa
+  các nhóm tham số được chọn khi lưu (cân trắng, tông & màu, chi tiết, ống kính, cắt & xoay).
+  Áp preset là ghép các khoá đó vào tham số hiện có. "⧉" áp cho nhiều file RAW cùng lúc: chỉ ghi
+  sidecar (thêm một bước lịch sử), không cần giải mã ảnh.
 
 ## Cấu trúc thư mục
 
@@ -138,7 +162,8 @@ npm run build        # đóng gói bản phát hành (.msi/.exe, .dmg/.app, .deb
 Không cần giao diện, thử pipeline bằng dòng lệnh:
 
 ```bash
-cargo run --release -p rawka-engine --example develop -- ANH.NEF ra.jpg --ev 0.5 --temp 15 --contrast 20 --lens
+cargo run --release -p rawka-engine --example develop -- ANH.NEF ra.jpg --ev 0.5 --temp 15 --contrast 20 --lens \
+  --nr-luma 30 --angle 2 --crop 0.1,0.1,0.8,0.8 --demosaic rcd --crop100 vung_100.png
 ```
 
 Kiểm thử:
@@ -166,12 +191,16 @@ Biến môi trường:
 | giữ `\` | Xem ảnh trước khi chỉnh |
 | cuộn chuột / pinch | Phóng to, thu nhỏ quanh con trỏ |
 | kéo ảnh | Di chuyển khi đã phóng to |
-| `0` / `1` / `Z` / nhấp đúp ảnh | Vừa khung / 100% / chuyển qua lại |
+| `0` / `1` / `Z` / nhấp đúp ảnh | Vừa khung / 100% (điểm ảnh gốc) / chuyển qua lại |
 | `+` / `-` | Phóng to / thu nhỏ |
+| `R` | Bật/tắt công cụ cắt & xoay (`Enter`/`Esc` để xong) |
+| `Ctrl/⌘ + [` / `]` | Xoay trái / phải 90° |
+| `Ctrl/⌘ + Z` / `Ctrl/⌘ + Shift + Z` | Lùi / tiến trong lịch sử |
 | nhấp đúp thanh trượt | Đặt lại giá trị đó |
 
 ## Giấy phép
 
 Chưa chọn giấy phép. Lưu ý: LibRaw (LGPL-2.1/CDDL) và Lensfun (LGPL-3) cho phép dùng trong
-phần mềm đóng nguồn khi link đúng cách; nếu sau này mượn mã demosaic RCD/AMaZE từ
-RawTherapee/darktable (GPL-3) thì toàn bộ ứng dụng phải theo GPL-3.
+phần mềm đóng nguồn khi link đúng cách. RCD trong `core/src/demosaic_rcd.cpp` là cài đặt riêng,
+viết lại từ mô tả thuật toán, không chép mã GPL. AMaZE chưa có: các bản cài đặt hiện có
+(RawTherapee/darktable) đều GPL-3, mượn mã đó thì toàn bộ ứng dụng phải theo GPL-3.
