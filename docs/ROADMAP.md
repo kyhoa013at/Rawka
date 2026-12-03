@@ -7,6 +7,9 @@
 - Xem trước GPU (wgpu compute, WGSL) có test đối chiếu với CPU
 - Giao diện Tauri kiểu Lightroom: histogram, điều hướng, lịch sử (nhấp để quay lại), trước/sau, kéo thả
 - Xuất JPEG độ phân giải đầy đủ
+- Vùng sáng/tối/trắng/đen (Trắng âm cứu dữ liệu thật trên mức trắng qua sigmoid), đường cong tông
+  RGB + từng kênh (spline đơn điệu), HSL 8 dải trong Oklab; tất cả chạy trên GPU qua LUT + uniform
+- Histogram trực tiếp: kéo trên histogram để chỉnh vùng tông, cảnh báo cắt (phím J tô lên ảnh)
 
 ## Tiếp theo (gợi ý theo thứ tự)
 
@@ -16,7 +19,7 @@
 2. **Hồ sơ DNG/DCP**: đọc ColorMatrix1/2 + ForwardMatrix, nội suy theo nhiệt độ màu; HueSatMap /
    LookTable (3D LUT) trên GPU. Cân trắng tuyệt đối theo Kelvin thay vì tương đối.
 3. **Khôi phục vùng cháy** (highlight reconstruction) trước khi cắt.
-4. **Thêm công cụ**: vùng sáng/tối, trắng/đen, đường cong tông, HSL, vibrance/saturation, độ nét,
+4. **Thêm công cụ**: vibrance/saturation, vùng sáng/tối cục bộ (local tone mapping), độ nét,
    giảm nhiễu, cắt/xoay/thẳng ảnh.
 5. **Sigmoid giữ sắc độ** (hue-preserving) thay cho áp dụng từng kênh.
 6. **Hiển thị trực tiếp trên surface wgpu** (không đọc ngược RGBA về CPU), zoom 1:1 với

@@ -1,13 +1,13 @@
 //! Công cụ dòng lệnh để thử pipeline mà không cần giao diện:
 //!
-//!   cargo run --release -p rawka-engine --example develop -- ANH.CR3 ra.jpg [--ev 1.0] [--temp 20] [--tint 0] [--contrast 30] [--lens] [--cpu]
+//!   cargo run --release -p rawka-engine --example develop -- ANH.CR3 ra.jpg [--ev 1.0] [--temp 20] [--tint 0] [--contrast 30] [--highlights N] [--shadows N] [--whites N] [--blacks N] [--lens] [--cpu]
 use rawka_engine::{params::EditParams, Engine};
 use std::path::PathBuf;
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let (Some(input), Some(output)) = (args.next(), args.next()) else {
-        eprintln!("cách dùng: develop <raw> <out.jpg> [--ev N] [--temp N] [--tint N] [--contrast N] [--lens] [--cpu]");
+        eprintln!("cách dùng: develop <raw> <out.jpg> [--ev N] [--temp N] [--tint N] [--contrast N] [--highlights N] [--shadows N] [--whites N] [--blacks N] [--lens] [--cpu]");
         std::process::exit(2);
     };
     let mut p = EditParams::default();
@@ -31,6 +31,22 @@ fn main() {
             }
             "--contrast" => {
                 p.contrast = num(i);
+                i += 1;
+            }
+            "--highlights" => {
+                p.highlights = num(i);
+                i += 1;
+            }
+            "--shadows" => {
+                p.shadows = num(i);
+                i += 1;
+            }
+            "--whites" => {
+                p.whites = num(i);
+                i += 1;
+            }
+            "--blacks" => {
+                p.blacks = num(i);
                 i += 1;
             }
             "--lens" => p.lens_correction = true,
