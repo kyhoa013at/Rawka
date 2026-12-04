@@ -31,10 +31,7 @@ button.link:hover { color: var(--text); background: none; }
   background: #151517; border-bottom: 1px solid var(--line);
 }
 .brand { font-weight: 700; font-size: 15px; letter-spacing: .5px; display: flex; align-items: center; gap: 8px; }
-.logo {
-  display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 6px;
-  background: linear-gradient(135deg, #f48c06, #d00000); color: #fff; font-size: 13px;
-}
+.logo { display: block; width: 28px; height: 28px; flex: none; }
 .modules { display: flex; gap: 4px; margin: 0 auto; }
 .module { background: none; border: none; color: var(--muted); font-size: 14px; padding: 6px 12px; }
 .module.active { color: var(--text); font-weight: 600; }
