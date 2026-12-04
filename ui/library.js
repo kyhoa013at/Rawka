@@ -3,7 +3,7 @@
 // `RAW_EXTS`, `showError` của main.js (script thường, cùng phạm vi toàn cục).
 'use strict';
 
-const Library = (() => {
+window.Library = (() => {
   const LABEL_COLORS = [
     { id: 'red', name: 'Đỏ', color: '#e0474c', key: '6' },
     { id: 'yellow', name: 'Vàng', color: '#e6c229', key: '7' },
@@ -314,7 +314,10 @@ const Library = (() => {
 
   function scrollToFocus() {
     const c = lib.cells.get(lib.focus);
-    if (c) c.scrollIntoView({ block: 'nearest' });
+    if (!c) return;
+    const top = c.offsetTop - grid.offsetTop, bottom = top + c.offsetHeight;
+    if (top < grid.scrollTop) grid.scrollTop = top - 12;
+    else if (bottom > grid.scrollTop + grid.clientHeight) grid.scrollTop = bottom - grid.clientHeight + 12;
   }
 
   function columns() {
@@ -534,8 +537,9 @@ const Library = (() => {
       d.onclick = () => { lib.selected = new Set([p.path]); lib.focus = p.path; openPath(p.path); };
       film.appendChild(d);
     }
+    // Chỉ cuộn filmstrip; scrollIntoView sẽ cuộn cả trang (body) và làm lệch bố cục.
     const a = film.querySelector('.active');
-    if (a) requestAnimationFrame(() => a.scrollIntoView({ inline: 'center', block: 'nearest' }));
+    if (a) requestAnimationFrame(() => { film.scrollLeft = a.offsetLeft - film.offsetLeft - (film.clientWidth - a.offsetWidth) / 2; });
     return true;
   }
 
