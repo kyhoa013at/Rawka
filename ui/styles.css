@@ -15,7 +15,7 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; user-select: none; }
-body { display: grid; grid-template-rows: 44px 1fr 92px; }
+body { display: grid; grid-template-rows: 44px 1fr 92px; grid-template-columns: minmax(0, 1fr); }
 button {
   background: #3a3a40; color: var(--text); border: 1px solid #4a4a50; border-radius: 4px;
   padding: 5px 12px; font: inherit; cursor: pointer;
@@ -123,7 +123,7 @@ button.link:hover { color: var(--text); background: none; }
 .slider.compact { margin: 2px 0 6px; }
 .check { display: flex; gap: 8px; align-items: center; cursor: pointer; }
 
-.filmstrip { background: #151517; border-top: 1px solid var(--line); display: flex; flex-direction: column; }
+.filmstrip { min-width: 0; background: #151517; border-top: 1px solid var(--line); display: flex; flex-direction: column; }
 .film { flex: 1; display: flex; gap: 8px; padding: 8px 12px; overflow-x: auto; align-items: center; }
 .thumb {
   height: 56px; min-width: 84px; padding: 0 10px; border-radius: 4px; background: #2a2a2e; border: 2px solid transparent;
@@ -290,6 +290,6 @@ button.wide { width: 100%; }
 .lib-keys b { color: var(--text); font-weight: 600; }
 
 /* Filmstrip có ảnh (khi mở ảnh từ thư viện). */
-.thumb.has-img { position: relative; padding: 0; min-width: 0; width: 84px; overflow: hidden; }
+.thumb.has-img { position: relative; flex: none; padding: 0; min-width: 0; width: 84px; overflow: hidden; }
 .thumb.has-img img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .thumb.has-img .stars { position: absolute; left: 3px; bottom: 1px; font-size: 9px; color: var(--accent); text-shadow: 0 0 2px #000; }
