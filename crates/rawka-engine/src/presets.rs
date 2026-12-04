@@ -92,9 +92,9 @@ pub fn apply_to_file(raw_path: &Path, preset: &Preset) -> std::io::Result<()> {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "không thấy file"));
     }
     let sc = params::load_sidecar_full(raw_path);
-    let (base, mut history, idx) = match sc {
-        Some(s) => (s.params, s.history, s.history_index),
-        None => (EditParams::default(), Vec::new(), 0),
+    let (base, mut history, idx, lib) = match sc {
+        Some(s) => (s.params, s.history, s.history_index, s.library),
+        None => (EditParams::default(), Vec::new(), 0, Default::default()),
     };
     if history.is_empty() {
         history.push(HistoryEntry { label: "Mở ảnh".into(), params: base.clone() });
@@ -104,7 +104,7 @@ pub fn apply_to_file(raw_path: &Path, preset: &Preset) -> std::io::Result<()> {
     let next = merge(&base, &preset.params);
     history.push(HistoryEntry { label: format!("Preset: {}", preset.name), params: next.clone() });
     let idx = history.len() - 1;
-    params::write_sidecar(raw_path, &Sidecar::new(next, history, idx))
+    params::write_sidecar(raw_path, &Sidecar::new(next, history, idx).with_library(lib))
 }
 
 #[cfg(test)]

@@ -3,11 +3,13 @@
 //! - `params`: tham số chỉnh sửa không phá huỷ + sidecar JSON
 //! - `pipeline`: toán học màu/tone (tham chiếu CPU, khớp với shader GPU)
 //! - `gpu`: xem trước thời gian thực bằng wgpu
+//! - `library`: thư viện ảnh (quét thư mục, thumbnail, sao/nhãn màu)
 //! - `Engine`: phiên làm việc với một ảnh (mở, xem trước, xuất)
 
 pub mod denoise;
 pub mod geometry;
 pub mod gpu;
+pub mod library;
 pub mod params;
 pub mod pipeline;
 pub mod presets;
