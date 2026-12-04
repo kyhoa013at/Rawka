@@ -117,6 +117,41 @@ int rk_rec2020_to_srgb8(const float* src, uint8_t* dst, size_t pixel_count,
 /* Ghi hồ sơ ICC sRGB vào buf. Trả về số byte cần (gọi với buf=NULL để hỏi kích thước). */
 size_t rk_srgb_icc(uint8_t* buf, size_t cap);
 
+/*
+ * Ảnh xem trước nhúng trong file RAW (cho thư viện ảnh). Không giải mã dữ liệu cảm biến.
+ *
+ * Chọn ảnh nhúng nhỏ nhất có cạnh dài >= min_edge (không có thì lấy ảnh lớn nhất). Kết quả là
+ * JPEG nguyên bản (RK_THUMB_JPEG) hoặc điểm ảnh 8-bit (RK_THUMB_RGB8/GRAY8, kích thước trong
+ * thumb_width/height). Ảnh nhúng chưa xoay theo hướng máy: xoay theo `flip`.
+ * Bộ đệm *out_data giải phóng bằng rk_buffer_free.
+ * Trả về RK_NO_THUMB nếu file không có ảnh nhúng (info vẫn có metadata).
+ */
+#define RK_NO_THUMB 2
+#define RK_THUMB_JPEG 1
+#define RK_THUMB_RGB8 2
+#define RK_THUMB_GRAY8 3
+
+typedef struct rk_thumb_info {
+    char make[64];
+    char model[64];
+    char lens[128];
+    float iso;
+    float shutter_s;
+    float aperture;
+    float focal_mm;
+    int64_t timestamp;    /* thời điểm chụp, giây Unix (0 nếu không rõ) */
+    int32_t width;        /* kích thước ảnh RAW đã xoay theo hướng máy */
+    int32_t height;
+    int32_t flip;         /* hướng của LibRaw: 0 giữ nguyên, 3 xoay 180°, 5 xoay trái 90°, 6 xoay phải 90° */
+    int32_t format;       /* RK_THUMB_* */
+    int32_t thumb_width;  /* chỉ với RK_THUMB_RGB8/GRAY8 */
+    int32_t thumb_height;
+} rk_thumb_info;
+
+int rk_read_thumbnail(const char* path_utf8, int32_t min_edge, uint8_t** out_data, size_t* out_len,
+                      rk_thumb_info* info, char* err, size_t err_len);
+void rk_buffer_free(uint8_t* buf);
+
 #ifdef __cplusplus
 }
 #endif

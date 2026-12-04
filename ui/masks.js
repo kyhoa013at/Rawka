@@ -506,7 +506,7 @@ maskCanvas.addEventListener('dblclick', (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
-  if (!state.info || e.ctrlKey || e.metaKey) return;
+  if (!state.info || e.ctrlKey || e.metaKey || document.body.classList.contains('lib-mode')) return;
   if (e.target instanceof HTMLInputElement && e.target.type === 'text') return;
   if (e.key === ' ' && mk.sel >= 0) {
     e.preventDefault();

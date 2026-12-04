@@ -52,6 +52,7 @@ set(RAWKA_SOURCES
   src/color.cpp
   src/lens.cpp
   src/util.cpp
+  src/thumb.cpp
 )
 
 add_library(rawka_core STATIC ${RAWKA_SOURCES})

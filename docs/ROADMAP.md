@@ -39,7 +39,9 @@
    mặt nạ: chọn chủ thể/người (cần mô hình ONNX), dải màu, độ nét/khử mờ cục bộ.
 5. **Sigmoid giữ sắc độ** (hue-preserving) thay cho áp dụng từng kênh.
 6. **Hiển thị trực tiếp trên surface wgpu** (không đọc ngược RGBA về CPU); chạy cả vùng 100% trên GPU.
-7. **Thư viện ảnh**: quét thư mục, thumbnail nhúng trong RAW, catalog SQLite, sao/nhãn màu.
+7. **Thư viện ảnh** (đã có bản đầu: duyệt thư mục, lưới thumbnail từ JPEG nhúng có bộ đệm, sao, nhãn
+   màu trong sidecar, lọc, sắp xếp). Còn: catalog SQLite để tìm trên nhiều thư mục, cờ chọn/loại,
+   thumbnail áp cả chỉnh màu, đọc sao từ XMP/máy ảnh.
 8. **Xuất**: TIFF 16-bit, Display P3/Adobe RGB, đổi kích thước, xuất hàng loạt.
 9. **Bộ nhớ**: lưu ảnh làm việc dạng f16 hoặc theo ô để xử lý ảnh 60–100 MP.
 10. **CI Windows** (vcpkg) và đóng gói ký số.

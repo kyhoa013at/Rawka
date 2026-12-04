@@ -7,7 +7,8 @@
 //! không chặn giao diện.
 
 use rawka_engine::{
-    params::{EditParams, HistoryEntry},
+    library::{self, FolderListing, ThumbCache},
+    params::{ColorLabel, EditParams, HistoryEntry},
     presets::{self, Preset},
     Engine, LensStatus, OpenInfo, PreviewFrame,
 };
@@ -197,6 +198,60 @@ async fn export_jpeg(
     .await
 }
 
+// ---------- Thư viện ảnh ----------
+
+/// Thư mục mở mặc định của thư viện: thư mục Ảnh của người dùng, không có thì thư mục nhà.
+#[tauri::command]
+fn library_home(app: tauri::AppHandle) -> Option<String> {
+    let p = app.path();
+    p.picture_dir().ok().filter(|d| d.is_dir()).or_else(|| p.home_dir().ok()).map(|d| d.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn library_scan(path: String) -> Result<FolderListing, String> {
+    blocking(move || library::scan_folder(&PathBuf::from(path)).map_err(|e| e.to_string())).await
+}
+
+/// Thumbnail dạng nhị phân: [độ dài JSON u32 LE][JSON thông tin chụp][JPEG].
+#[tauri::command]
+async fn library_thumb(path: String, edge: Option<u32>, cache: State<'_, Arc<ThumbCache>>) -> Result<Response, String> {
+    let cache = Arc::clone(&cache);
+    let edge = edge.unwrap_or(library::THUMB_EDGE).clamp(64, 1024);
+    blocking(move || {
+        let t = cache.get(&PathBuf::from(path), edge).map_err(|e| e.to_string())?;
+        let json = serde_json::to_vec(&t.info).map_err(|e| e.to_string())?;
+        let mut out = Vec::with_capacity(4 + json.len() + t.jpeg.len());
+        out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        out.extend_from_slice(&json);
+        out.extend_from_slice(&t.jpeg);
+        Ok(Response::new(out))
+    })
+    .await
+}
+
+/// Đặt sao (0..5) và/hoặc nhãn màu cho nhiều ảnh (ghi vào sidecar).
+/// `label`: bỏ trống = giữ nguyên, "" = bỏ nhãn, "red" | "yellow" | "green" | "blue" | "purple".
+#[tauri::command]
+async fn library_set_meta(
+    paths: Vec<String>,
+    rating: Option<u8>,
+    label: Option<String>,
+) -> Result<Vec<(String, String)>, String> {
+    let label = match label.as_deref() {
+        None => None,
+        Some("") => Some(None),
+        Some(l) => Some(Some(
+            serde_json::from_value::<ColorLabel>(serde_json::Value::String(l.to_string()))
+                .map_err(|_| format!("nhãn màu không hợp lệ: {l}"))?,
+        )),
+    };
+    blocking(move || {
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        Ok(library::set_library_meta(&paths, rating, label))
+    })
+    .await
+}
+
 /// Mặc định: log của Rawka ở mức info; log nội bộ của wgpu chỉ từ warn trở lên,
 /// riêng backend GLES/EGL tắt hẳn (driver Mesa báo lỗi vô hại như `eglSwapInterval`).
 /// Ghi đè bằng `RUST_LOG`, ví dụ `RUST_LOG=debug`.
@@ -212,6 +267,16 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(engine)
+        .setup(|app| {
+            // Bộ đệm thumbnail trong thư mục cache của hệ điều hành (~/.cache/<id>/thumbs trên Linux).
+            let dir = app
+                .path()
+                .app_cache_dir()
+                .map(|d| d.join("thumbs"))
+                .unwrap_or_else(|_| std::env::temp_dir().join("rawka-thumbs"));
+            app.manage(Arc::new(ThumbCache::new(dir)));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             app_info,
             startup_file,
@@ -224,7 +289,11 @@ fn main() {
             save_preset,
             delete_preset,
             apply_preset_to_files,
-            export_jpeg
+            export_jpeg,
+            library_home,
+            library_scan,
+            library_thumb,
+            library_set_meta
         ])
         .run(tauri::generate_context!())
         .expect("không khởi động được Rawka");
