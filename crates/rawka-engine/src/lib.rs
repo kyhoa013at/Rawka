@@ -10,18 +10,21 @@ pub mod denoise;
 pub mod geometry;
 pub mod gpu;
 pub mod library;
+pub mod masks;
 pub mod params;
 pub mod pipeline;
 pub mod presets;
 pub mod render;
 
 use denoise::NoiseSigma;
+use masks::{Locals, MaskKind, MaskRaster, PixelMap, Up};
 use params::{DemosaicMethod, EditParams, HistoryEntry};
 use pipeline::DevelopConstants;
 use rawka_sys::{DecodeOptions, LinearImage, Metadata};
 use rayon::prelude::*;
 use render::{Level, Region};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -109,6 +112,20 @@ struct Session {
     preview_cache: Option<(String, Arc<LinearImage>)>,
     /// Vùng chi tiết gần nhất (xem 100%).
     detail_cache: Option<(String, Arc<LinearImage>)>,
+    /// Raster mặt nạ (nét cọ, bầu trời) theo khoá băm.
+    mask_cache: HashMap<u64, Arc<MaskRaster>>,
+    mask_cache_order: Vec<u64>,
+    /// Bầu trời phát hiện tự động, theo hướng "lên" của ảnh đầu ra.
+    sky_cache: Option<(Up, Arc<MaskRaster>)>,
+}
+
+const MASK_CACHE_MAX: usize = 32;
+
+fn hash_of<T: std::hash::Hash + ?Sized>(v: &T) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish()
 }
 
 impl Session {
@@ -117,6 +134,84 @@ impl Session {
         *self
             .noise_full
             .get_or_insert_with(|| denoise::estimate_noise(&full.data, full.width as usize, full.height as usize))
+    }
+
+    fn cache_put(&mut self, key: u64, r: Arc<MaskRaster>) {
+        if self.mask_cache.insert(key, r).is_none() {
+            self.mask_cache_order.push(key);
+        }
+        while self.mask_cache_order.len() > MASK_CACHE_MAX {
+            let old = self.mask_cache_order.remove(0);
+            self.mask_cache.remove(&old);
+        }
+    }
+
+    fn sky(&mut self, up: Up) -> Arc<MaskRaster> {
+        if let Some((u, r)) = &self.sky_cache {
+            if *u == up {
+                return Arc::clone(r);
+            }
+        }
+        let r = Arc::new(masks::detect_sky(&self.preview, self.full.width, self.full.height, up));
+        self.sky_cache = Some((up, Arc::clone(&r)));
+        r
+    }
+
+    /// Raster cho từng mặt nạ cần raster (nét cọ, bầu trời); `None` cho mặt nạ không cần.
+    ///
+    /// Khi đang vẽ, mỗi lần chỉ nét cuối thay đổi: raster của các nét trước được giữ trong cache
+    /// nên chỉ phải vẽ lại một nét.
+    fn mask_rasters(&mut self, p: &EditParams) -> Vec<Option<Arc<MaskRaster>>> {
+        let (fw, fh) = (self.full.width, self.full.height);
+        let gm = geometry::GeomMap::new(fw, fh, &p.geometry);
+        let up = masks::up_direction(&gm);
+        let mut out = Vec::with_capacity(p.masks.len());
+        for m in p.masks.iter().take(masks::MAX_MASKS) {
+            if !m.needs_raster() {
+                out.push(None);
+                continue;
+            }
+            let sky = m.kind == MaskKind::Sky;
+            let base_key = (fw, fh, sky, sky && m.invert, if sky { Some(format!("{up:?}")) } else { None });
+            let key_of =
+                |strokes: &[masks::Stroke]| hash_of(&(&base_key, serde_json::to_string(strokes).unwrap_or_default()));
+            let n = m.strokes.len();
+            let full_key = key_of(&m.strokes);
+            if let Some(r) = self.mask_cache.get(&full_key) {
+                out.push(Some(Arc::clone(r)));
+                continue;
+            }
+            let prefix_key = if n > 0 { Some(key_of(&m.strokes[..n - 1])) } else { None };
+            let mut raster = match prefix_key.and_then(|k| self.mask_cache.get(&k)) {
+                Some(prefix) => (**prefix).clone(),
+                None => {
+                    let mut r = if sky {
+                        let mut r = (*self.sky(up)).clone();
+                        if m.invert {
+                            r.data.iter_mut().for_each(|v| *v = 1.0 - *v);
+                        }
+                        r
+                    } else {
+                        let (rw, rh) = masks::raster_dims(fw, fh);
+                        MaskRaster::new(rw, rh)
+                    };
+                    for st in &m.strokes[..n.saturating_sub(1)] {
+                        r.paint(st);
+                    }
+                    if let Some(k) = prefix_key {
+                        self.cache_put(k, Arc::new(r.clone()));
+                    }
+                    r
+                }
+            };
+            if let Some(last) = m.strokes.last() {
+                raster.paint(last);
+            }
+            let r = Arc::new(raster);
+            self.cache_put(full_key, Arc::clone(&r));
+            out.push(Some(r));
+        }
+        out
     }
 }
 
@@ -141,8 +236,12 @@ fn decode(path: &Path, demosaic: DemosaicMethod) -> Result<(LinearImage, Metadat
     Ok(rawka_sys::decode_file(path_str, opts)?)
 }
 
-fn develop_cpu(lin: &LinearImage, consts: &DevelopConstants) -> PreviewFrame {
-    PreviewFrame { width: lin.width, height: lin.height, rgba: pipeline::render_rgba8_cpu(&lin.data, consts) }
+fn develop_cpu(lin: &LinearImage, consts: &DevelopConstants, loc: Option<(&Locals, &PixelMap)>) -> PreviewFrame {
+    PreviewFrame {
+        width: lin.width,
+        height: lin.height,
+        rgba: pipeline::render_rgba8_cpu_local(&lin.data, lin.width.max(1) as usize, consts, loc),
+    }
 }
 
 pub struct Engine {
@@ -240,6 +339,9 @@ impl Engine {
             lens_profile,
             preview_cache: None,
             detail_cache: None,
+            mask_cache: HashMap::new(),
+            mask_cache_order: Vec::new(),
+            sky_cache: None,
         }
     }
 
@@ -264,6 +366,11 @@ impl Engine {
 
     /// Tạo ảnh xem trước (cạnh dài <= PREVIEW_MAX_EDGE) của toàn bộ ảnh đầu ra.
     pub fn render_preview(&mut self, params: &EditParams) -> Result<PreviewFrame> {
+        self.render_preview_with(params, None)
+    }
+
+    /// Như `render_preview`; `overlay` = chỉ số mặt nạ cần tô lớp phủ đỏ (xem vùng chọn).
+    pub fn render_preview_with(&mut self, params: &EditParams, overlay: Option<usize>) -> Result<PreviewFrame> {
         let p = params.clone().sanitized();
         self.ensure_demosaic(p.demosaic)?;
         let key = base_key(&p);
@@ -292,18 +399,24 @@ impl Engine {
             }
         };
         let consts = DevelopConstants::from_params(&p);
+        let (fw, fh) = (s.full.width, s.full.height);
+        let rasters = s.mask_rasters(&p);
+        let locals = Locals::new(&p.masks, fw, fh, &rasters, overlay);
+        let gm = geometry::GeomMap::new(fw, fh, &p.geometry);
+        let map = PixelMap::for_region(&gm, 0.0, 0.0, base.width as f64 / gm.out_w.max(1) as f64);
+        let loc = (!locals.is_empty()).then_some((&locals, &map));
 
         if let Some(gpu) = self.gpu.as_mut() {
             if self.gpu_key.as_deref() != Some(key.as_str()) {
                 gpu.load(&base.data, base.width, base.height).map_err(EngineError::Gpu)?;
                 self.gpu_key = Some(key);
             }
-            match gpu.render(&consts) {
+            match gpu.render_local(&consts, loc) {
                 Ok(rgba) => return Ok(PreviewFrame { width: base.width, height: base.height, rgba }),
                 Err(e) => log::warn!("GPU lỗi, chuyển sang CPU: {e}"),
             }
         }
-        Ok(develop_cpu(&base, &consts))
+        Ok(develop_cpu(&base, &consts, loc))
     }
 
     /// Kết xuất một vùng của ảnh đầu ra từ ảnh gốc (xem 100% / phóng to).
@@ -318,6 +431,21 @@ impl Engine {
         w: u32,
         h: u32,
         scale: f64,
+    ) -> Result<PreviewFrame> {
+        self.render_region_with(params, x, y, w, h, scale, None)
+    }
+
+    /// Như `render_region`, có lớp phủ mặt nạ `overlay`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_region_with(
+        &mut self,
+        params: &EditParams,
+        x: f64,
+        y: f64,
+        w: u32,
+        h: u32,
+        scale: f64,
+        overlay: Option<usize>,
     ) -> Result<PreviewFrame> {
         if w == 0 || h == 0 || w as u64 * h as u64 > REGION_MAX_PIXELS || !(scale > 0.0 && scale <= 16.0) {
             return Err(EngineError::Invalid(format!("vùng {w}×{h} @ {scale}")));
@@ -337,7 +465,11 @@ impl Engine {
                 img
             }
         };
-        Ok(develop_cpu(&base, &DevelopConstants::from_params(&p)))
+        let (fw, fh) = (s.full.width, s.full.height);
+        let rasters = s.mask_rasters(&p);
+        let locals = Locals::new(&p.masks, fw, fh, &rasters, overlay);
+        let map = PixelMap::for_region(&geometry::GeomMap::new(fw, fh, &p.geometry), x, y, scale);
+        Ok(develop_cpu(&base, &DevelopConstants::from_params(&p), Some((&locals, &map))))
     }
 
     /// Lưu tham số vào sidecar cạnh file RAW (giữ lịch sử đã có).
@@ -371,7 +503,8 @@ impl Engine {
         self.ensure_demosaic(params.demosaic)?;
         let s = self.session.as_mut().ok_or(EngineError::NoImage)?;
         let noise = if params.nr_luma > 0.0 || params.nr_chroma > 0.0 { s.noise_full() } else { [0.0; 3] };
-        Ok(ExportSource { full: Arc::clone(&s.full), meta: s.meta.clone(), noise })
+        let mask_rasters = s.mask_rasters(&params.clone().sanitized());
+        Ok(ExportSource { full: Arc::clone(&s.full), meta: s.meta.clone(), noise, mask_rasters })
     }
 
     pub fn current_path(&self) -> Option<&Path> {
@@ -384,6 +517,8 @@ pub struct ExportSource {
     pub full: Arc<LinearImage>,
     pub meta: Metadata,
     pub noise: NoiseSigma,
+    /// Raster mặt nạ theo thứ tự `params.masks` (xem `Session::mask_rasters`).
+    pub mask_rasters: Vec<Option<Arc<MaskRaster>>>,
 }
 
 /// Xử lý ảnh đầy đủ theo dải rồi ghi JPEG.
@@ -395,16 +530,29 @@ pub fn export_jpeg(src: &ExportSource, params: &EditParams, out: &Path, quality:
     let full = &src.full;
     let (ow, oh) = geometry::output_dims(full.width, full.height, &p.geometry);
     let consts = DevelopConstants::from_params(&p);
+    let gm = geometry::GeomMap::new(full.width, full.height, &p.geometry);
+    let locals = Locals::new(&p.masks, full.width, full.height, &src.mask_rasters, None);
     let lvl = Level { img: full, factor: 1.0, noise: src.noise };
     let mut srgb = vec![0u8; ow as usize * oh as usize * 3];
     for (k, chunk) in srgb.chunks_mut(ow as usize * 3 * EXPORT_STRIP_ROWS as usize).enumerate() {
         let rows = (chunk.len() / (ow as usize * 3)) as u32;
         let region = Region { x: 0.0, y: (k as u32 * EXPORT_STRIP_ROWS) as f64, out_w: ow, out_h: rows, scale: 1.0 };
         let mut lin = render::render_linear(&lvl, full.width, full.height, &src.meta, &p, region)?;
-        lin.data.par_chunks_mut(3).for_each(|px| {
-            let d = consts.apply([px[0], px[1], px[2]]);
-            px.copy_from_slice(&d);
-        });
+        if locals.is_empty() {
+            lin.data.par_chunks_mut(3).for_each(|px| {
+                let d = consts.apply([px[0], px[1], px[2]]);
+                px.copy_from_slice(&d);
+            });
+        } else {
+            let map = PixelMap::for_region(&gm, 0.0, region.y, 1.0);
+            lin.data.par_chunks_mut(ow as usize * 3).enumerate().for_each(|(j, row)| {
+                for (i, px) in row.chunks_mut(3).enumerate() {
+                    let (sx, sy) = map.at(i, j);
+                    let (d, _) = consts.apply_local([px[0], px[1], px[2]], &locals, sx, sy);
+                    px.copy_from_slice(&d);
+                }
+            });
+        }
         chunk.copy_from_slice(&rawka_sys::rec2020_to_srgb8(&lin.data)?);
     }
 
@@ -487,6 +635,72 @@ mod tests {
             let cpu = pipeline::render_rgba8_cpu(&data, &c);
             let max_diff = g.iter().zip(&cpu).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
             assert!(max_diff <= 1, "chênh lệch CPU/GPU = {max_diff} ({p:?})");
+        }
+    }
+
+    #[test]
+    fn cpu_and_gpu_agree_with_masks() {
+        use masks::*;
+        let Some(mut gpu) = gpu::GpuDevelop::new() else {
+            eprintln!("bỏ qua: không có GPU");
+            return;
+        };
+        let (w, h) = (64u32, 48u32);
+        let data: Vec<f32> = (0..w * h * 3)
+            .map(|i| {
+                let px = i / 3;
+                let ch = i % 3;
+                let v = ((px * (ch + 3) * 7919) % 97) as f32 / 97.0;
+                v * v * 1.2
+            })
+            .collect();
+        let mut p = EditParams { exposure: 0.3, contrast: 20.0, ..Default::default() };
+        p.hsl.saturation[5] = 30.0;
+        let adj = LocalAdjust {
+            exposure: 0.8,
+            temperature: -30.0,
+            tint: 10.0,
+            contrast: 40.0,
+            highlights: -50.0,
+            shadows: 60.0,
+            saturation: -40.0,
+        };
+        let stroke = Stroke { radius: 0.1, points: vec![[0.2, 0.2], [0.6, 0.7]], ..Default::default() };
+        p.masks = vec![
+            Mask { kind: MaskKind::Linear, adjust: adj, ..Default::default() },
+            Mask {
+                kind: MaskKind::Radial,
+                invert: true,
+                range: LumaRange { lo: 30.0, hi: 80.0, smooth: 10.0 },
+                adjust: LocalAdjust { exposure: -1.0, saturation: 50.0, ..Default::default() },
+                ..Default::default()
+            },
+            Mask {
+                kind: MaskKind::Brush,
+                strokes: vec![stroke.clone()],
+                adjust: LocalAdjust { contrast: -60.0, temperature: 40.0, ..Default::default() },
+                ..Default::default()
+            },
+        ];
+        let p = p.sanitized();
+        let mut r = MaskRaster::new(w, h);
+        r.paint(&stroke);
+        let rasters = vec![None, None, Some(Arc::new(r))];
+        // Ảnh xem trước bằng nửa ảnh nguồn, có xoay 90°.
+        let geom = params::Geometry { rotate90: 1, ..Default::default() };
+        let gm = geometry::GeomMap::new(w * 2, h * 2, &geom);
+        let map = PixelMap::for_region(&gm, 0.0, 0.0, 0.5);
+        gpu.load(&data, h, w).unwrap();
+        for overlay in [None, Some(1)] {
+            let loc = Locals::new(&p.masks, w * 2, h * 2, &rasters, overlay);
+            let c = DevelopConstants::from_params(&p);
+            let g = gpu.render_local(&c, Some((&loc, &map))).unwrap();
+            let cpu = pipeline::render_rgba8_cpu_local(&data, h as usize, &c, Some((&loc, &map)));
+            let max_diff = g.iter().zip(&cpu).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
+            assert!(max_diff <= 1, "chênh lệch CPU/GPU = {max_diff} (overlay {overlay:?})");
+            // Mặt nạ thật sự làm thay đổi ảnh.
+            let plain = pipeline::render_rgba8_cpu(&data, &c);
+            assert!(plain.iter().zip(&cpu).any(|(a, b)| a != b));
         }
     }
 }

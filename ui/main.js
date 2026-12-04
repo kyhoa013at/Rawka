@@ -28,6 +28,8 @@ const DEFAULTS = Object.freeze({
   lens_distortion: true, lens_tca: true, lens_vignetting: true,
   geometry: { rotate90: 0, flip_h: false, angle: 0, crop: { x: 0, y: 0, w: 1, h: 1 } },
   nr_luma: 0, nr_chroma: 25, demosaic: 'rcd',
+  // Mặt nạ chỉnh cục bộ (xem masks.js).
+  masks: [],
 });
 const LABELS = { exposure: 'Phơi sáng', temperature: 'Nhiệt độ', tint: 'Tint', contrast: 'Tương phản',
   highlights: 'Vùng sáng', shadows: 'Vùng tối', whites: 'Trắng', blacks: 'Đen', lens_correction: 'Ống kính' };
@@ -140,6 +142,7 @@ function syncControls() {
   $('lens').checked = !!state.params.lens_correction;
   drawCurve();
   syncDetailControls();
+  if (typeof syncMasks === 'function') syncMasks();
 }
 
 // ---------- Kết xuất xem trước ----------
@@ -155,7 +158,7 @@ async function render() {
   const t0 = performance.now();
   try {
     const params = renderParams();
-    const buf = await invoke('render_preview', { params });
+    const buf = await invoke('render_preview', { params, overlay: maskOverlayIndex() });
     const dv = new DataView(buf);
     const w = dv.getUint32(0, true), h = dv.getUint32(4, true);
     const pixels = new Uint8ClampedArray(buf, 8, w * h * 4);
@@ -582,6 +585,9 @@ function outputDims(params) {
   return [Math.min(W, Math.max(1, Math.round(c.w * W))), Math.min(H, Math.max(1, Math.round(c.h * H)))];
 }
 
+// Mặt nạ đang tô lớp phủ (masks.js nạp sau main.js).
+const maskOverlayIndex = () => (typeof maskOverlay === 'function' ? maskOverlay() : null);
+
 // Tham số gửi đi kết xuất: "trước" giữ hình học để khung không nhảy; chế độ cắt hiện cả khung.
 function renderParams() {
   let p = state.showBefore
@@ -609,6 +615,7 @@ function applyView() {
   $('zoom-label').textContent = `${Math.round(view.scale * dpr() * 100)}%`;
   drawNavigator();
   if (state.cropMode) placeCropBox();
+  if (typeof drawMaskOverlay === 'function') drawMaskOverlay();
 }
 
 function fitView() {
@@ -696,7 +703,7 @@ async function renderDetail() {
   detailState.busy = true;
   const t0 = performance.now();
   try {
-    const buf = await invoke('render_region', { params: renderParams(), x: x0, y: y0, w, h, scale: s });
+    const buf = await invoke('render_region', { params: renderParams(), x: x0, y: y0, w, h, scale: s, overlay: maskOverlayIndex() });
     if (seq !== detailState.seq || !wantDetail()) return;
     const dv = new DataView(buf);
     const bw = dv.getUint32(0, true), bh = dv.getUint32(4, true);
@@ -851,6 +858,7 @@ function setCropMode(on) {
   if (!state.info || state.cropMode === on) return;
   state.cropMode = on;
   cropBase = null;
+  if (on && typeof selectMask === 'function') selectMask(-1);
   cropBox.classList.toggle('hidden', !on);
   $('btn-crop').classList.toggle('active', on);
   $('btn-crop-done').classList.toggle('hidden', !on);
@@ -1011,6 +1019,8 @@ const GROUPS = {
   detail: ['nr_luma', 'nr_chroma', 'demosaic'],
   lens: ['lens_correction', 'lens_distortion', 'lens_tca', 'lens_vignetting'],
   geometry: ['geometry'],
+  // Mặt nạ gắn với từng ảnh: không lưu vào preset.
+  masks: ['masks'],
 };
 const groupOf = (key) => Object.keys(GROUPS).find((g) => GROUPS[g].includes(key)) || 'tone';
 
@@ -1288,7 +1298,12 @@ $('lens').onchange = (e) => {
   commit(`${LABELS.lens_correction} ${e.target.checked ? 'bật' : 'tắt'}`);
 };
 
-const before = (on) => { if (state.showBefore !== on) { state.showBefore = on; requestRender(); } };
+const before = (on) => {
+  if (state.showBefore === on) return;
+  state.showBefore = on;
+  requestRender();
+  if (typeof drawMaskOverlay === 'function') drawMaskOverlay();
+};
 $('btn-before').addEventListener('pointerdown', () => before(true));
 $('btn-before').addEventListener('pointerup', () => before(false));
 $('btn-before').addEventListener('pointerleave', () => before(false));

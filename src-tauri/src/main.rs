@@ -62,11 +62,16 @@ fn frame_response(frame: PreviewFrame) -> Response {
 }
 
 /// Trả về ảnh xem trước dạng nhị phân: [rộng u32 LE][cao u32 LE][RGBA8...].
+/// `overlay`: chỉ số mặt nạ cần tô lớp phủ đỏ (xem vùng chọn).
 #[tauri::command]
-async fn render_preview(params: EditParams, engine: State<'_, SharedEngine>) -> Result<Response, String> {
+async fn render_preview(
+    params: EditParams,
+    overlay: Option<usize>,
+    engine: State<'_, SharedEngine>,
+) -> Result<Response, String> {
     let engine = Arc::clone(&engine);
     blocking(move || {
-        let frame = lock(&engine)?.render_preview(&params).map_err(|e| e.to_string())?;
+        let frame = lock(&engine)?.render_preview_with(&params, overlay).map_err(|e| e.to_string())?;
         Ok(frame_response(frame))
     })
     .await
@@ -82,11 +87,13 @@ async fn render_region(
     w: u32,
     h: u32,
     scale: f64,
+    overlay: Option<usize>,
     engine: State<'_, SharedEngine>,
 ) -> Result<Response, String> {
     let engine = Arc::clone(&engine);
     blocking(move || {
-        let frame = lock(&engine)?.render_region(&params, x, y, w, h, scale).map_err(|e| e.to_string())?;
+        let frame =
+            lock(&engine)?.render_region_with(&params, x, y, w, h, scale, overlay).map_err(|e| e.to_string())?;
         Ok(frame_response(frame))
     })
     .await

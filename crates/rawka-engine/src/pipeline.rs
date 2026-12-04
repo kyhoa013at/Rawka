@@ -10,6 +10,7 @@
 //!   4. HSL theo 8 dải màu trong không gian Oklab (giữ độ sáng cảm nhận khi đổi sắc)
 //!   5. Ra màn hình/xuất file: Rec.2020 -> sRGB (LittleCMS khi xuất, ma trận + OETF khi xem trước)
 
+use crate::masks::{display_adjust, Locals, PixelMap, FLAG_ACTIVE, FLAG_DISPLAY, FLAG_SCENE, LUMA_REC2020, MAX_MASKS};
 use crate::params::{EditParams, HSL_BANDS};
 
 pub type Mat3 = [[f64; 3]; 3];
@@ -385,6 +386,12 @@ impl DevelopConstants {
             m[1][0] * rgb[0] + m[1][1] * rgb[1] + m[1][2] * rgb[2],
             m[2][0] * rgb[0] + m[2][1] * rgb[1] + m[2][2] * rgb[2],
         ];
+        self.finish(v)
+    }
+
+    /// Sau ma trận develop: sigmoid, LUT tông, HSL.
+    #[inline]
+    fn finish(&self, v: [f32; 3]) -> [f32; 3] {
         let mut d = v.map(|x| self.tone(x));
         if let Some(lut) = &self.tone_lut {
             for (c, x) in d.iter_mut().enumerate() {
@@ -395,6 +402,39 @@ impl DevelopConstants {
             d = h.apply(d).map(|x| x.clamp(0.0, 1.0));
         }
         d
+    }
+
+    /// Như `apply` nhưng có mặt nạ cục bộ; (sx, sy) là toạ độ điểm ảnh nguồn.
+    /// Trả về (giá trị hiển thị, trọng số của mặt nạ đang tô lớp phủ).
+    #[inline]
+    #[allow(clippy::needless_range_loop)]
+    pub fn apply_local(&self, rgb: [f32; 3], loc: &Locals, sx: f32, sy: f32) -> ([f32; 3], f32) {
+        let m = mv(&self.matrix, rgb);
+        let n = loc.masks.len().min(MAX_MASKS);
+        // Độ sáng cảm nhận sau chỉnh toàn cục (xấp xỉ bằng sigmoid của Y) cho giới hạn độ sáng.
+        let y = LUMA_REC2020[0] * m[0] + LUMA_REC2020[1] * m[1] + LUMA_REC2020[2] * m[2];
+        let lum = self.tone(y).powf(1.0 / PERCEPTUAL_GAMMA);
+        let mut w = [0f32; MAX_MASKS];
+        for (k, wk) in w.iter_mut().enumerate().take(n) {
+            *wk = loc.weight(k, sx, sy, lum);
+        }
+        let mut v = m;
+        for k in 0..n {
+            let c = &loc.masks[k];
+            if c.flags & (FLAG_ACTIVE | FLAG_SCENE) == FLAG_ACTIVE | FLAG_SCENE && w[k] > 0.0 {
+                let l = mv(&c.scene, v);
+                v = [v[0] + (l[0] - v[0]) * w[k], v[1] + (l[1] - v[1]) * w[k], v[2] + (l[2] - v[2]) * w[k]];
+            }
+        }
+        let mut d = self.finish(v);
+        for k in 0..n {
+            let c = &loc.masks[k];
+            if c.flags & (FLAG_ACTIVE | FLAG_DISPLAY) == FLAG_ACTIVE | FLAG_DISPLAY && w[k] > 0.0 {
+                let a = display_adjust(d, c.disp);
+                d = [d[0] + (a[0] - d[0]) * w[k], d[1] + (a[1] - d[1]) * w[k], d[2] + (a[2] - d[2]) * w[k]];
+            }
+        }
+        (d, loc.overlay.map_or(0.0, |k| w[k]))
     }
 
     #[inline]
@@ -428,16 +468,44 @@ pub fn srgb_oetf(x: f32) -> f32 {
 
 /// Đường xem trước trên CPU (dự phòng khi không có GPU): ra RGBA8 sRGB.
 pub fn render_rgba8_cpu(src: &[f32], c: &DevelopConstants) -> Vec<u8> {
+    render_rgba8_cpu_local(src, (src.len() / 3).max(1), c, None)
+}
+
+/// Màu lớp phủ xem vùng mặt nạ (sRGB tuyến tính) và độ đậm tối đa.
+pub const OVERLAY_RGB: [f32; 3] = [1.0, 0.08, 0.08];
+pub const OVERLAY_ALPHA: f32 = 0.55;
+
+/// Như `render_rgba8_cpu`, có mặt nạ cục bộ. `width` = số điểm mỗi hàng của `src`.
+pub fn render_rgba8_cpu_local(
+    src: &[f32],
+    width: usize,
+    c: &DevelopConstants,
+    loc: Option<(&Locals, &PixelMap)>,
+) -> Vec<u8> {
     use rayon::prelude::*;
     let to_srgb: [[f32; 3]; 3] = REC2020_TO_SRGB.map(|r| r.map(|v| v as f32));
     let mut out = vec![0u8; src.len() / 3 * 4];
-    out.par_chunks_mut(4).zip(src.par_chunks(3)).for_each(|(o, s)| {
-        let d = c.apply([s[0], s[1], s[2]]);
-        for i in 0..3 {
-            let lin = to_srgb[i][0] * d[0] + to_srgb[i][1] * d[1] + to_srgb[i][2] * d[2];
-            o[i] = (srgb_oetf(lin) * 255.0 + 0.5) as u8;
+    let loc = loc.filter(|(l, _)| !l.is_empty());
+    out.par_chunks_mut(width * 4).zip(src.par_chunks(width * 3)).enumerate().for_each(|(j, (orow, srow))| {
+        for (i, (o, s)) in orow.chunks_mut(4).zip(srow.chunks(3)).enumerate() {
+            let (d, ov) = match loc {
+                Some((l, map)) => {
+                    let (sx, sy) = map.at(i, j);
+                    c.apply_local([s[0], s[1], s[2]], l, sx, sy)
+                }
+                None => (c.apply([s[0], s[1], s[2]]), 0.0),
+            };
+            let a = ov * OVERLAY_ALPHA;
+            for k in 0..3 {
+                let mut lin = to_srgb[k][0] * d[0] + to_srgb[k][1] * d[1] + to_srgb[k][2] * d[2];
+                if a > 0.0 {
+                    lin = lin.clamp(0.0, 1.0);
+                    lin += (OVERLAY_RGB[k] - lin) * a;
+                }
+                o[k] = (srgb_oetf(lin) * 255.0 + 0.5) as u8;
+            }
+            o[3] = 255;
         }
-        o[3] = 255;
     });
     out
 }
