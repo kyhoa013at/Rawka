@@ -38,6 +38,8 @@ pub const PREVIEW_MAX_EDGE: u32 = 2048;
 pub const REGION_MAX_PIXELS: u64 = 24_000_000;
 /// Số hàng mỗi dải khi xuất file (giới hạn bộ nhớ đệm của giảm nhiễu/sửa ống kính).
 const EXPORT_STRIP_ROWS: u32 = 512;
+/// Số điểm ảnh mỗi khối chuyển màu song song khi xuất.
+const CMS_CHUNK_PIXELS: usize = 32 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -582,7 +584,12 @@ pub fn export_jpeg(src: &ExportSource, params: &EditParams, out: &Path, quality:
                 }
             });
         }
-        chunk.copy_from_slice(&rawka_sys::rec2020_to_srgb8(&lin.data)?);
+        // LittleCMS chạy đơn luồng trong mỗi lời gọi: chia dải thành khối cho nhiều luồng
+        // (trước đây khâu này chiếm ~70% thời gian xuất).
+        lin.data
+            .par_chunks(CMS_CHUNK_PIXELS * 3)
+            .zip(chunk.par_chunks_mut(CMS_CHUNK_PIXELS * 3))
+            .try_for_each(|(s, d)| rawka_sys::rec2020_to_srgb8_into(s, d))?;
     }
 
     let file = std::fs::File::create(out)?;

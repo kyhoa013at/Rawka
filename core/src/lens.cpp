@@ -6,8 +6,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 using rawka::set_err;
@@ -55,6 +57,34 @@ lfDatabase* database() {
 }
 
 std::mutex g_lens_mutex; // lfDatabase không đảm bảo an toàn luồng
+
+// Kết quả tra cơ sở dữ liệu theo (hãng, máy, ống kính), giữ suốt đời chương trình. Xuất file
+// gọi tra cứu hai lần cho mỗi dải 512 hàng; cache để không phải dò lại cả cơ sở dữ liệu.
+struct LensMatch {
+    const lfCamera** cams = nullptr;
+    const lfLens** lenses = nullptr;
+};
+std::map<std::string, LensMatch> g_match_cache; // bảo vệ bởi g_lens_mutex
+
+// Chạy f(đầu, cuối) trên các khoảng hàng [0, n) bằng nhiều luồng (mỗi luồng ít nhất `min_rows`).
+// lfModifier chỉ đọc sau khi khởi tạo nên gọi song song được (darktable cũng làm vậy).
+template <class F>
+void parallel_rows(int n, int min_rows, F&& f) {
+    unsigned hw = std::max(1u, std::min(std::thread::hardware_concurrency(), 32u));
+    int threads = std::max(1, std::min(static_cast<int>(hw), n / std::max(1, min_rows)));
+    if (threads == 1) {
+        f(0, n);
+        return;
+    }
+    const int chunk = (n + threads - 1) / threads;
+    std::vector<std::thread> pool;
+    for (int t = 1; t < threads; ++t) {
+        int a = std::min(n, t * chunk), b = std::min(n, (t + 1) * chunk);
+        if (a < b) pool.emplace_back([&f, a, b] { f(a, b); });
+    }
+    f(0, std::min(n, chunk));
+    for (auto& th : pool) th.join();
+}
 
 inline float sample(const std::vector<float>& src, int w, int h, float x, float y, int c) {
     x = std::clamp(x, 0.0f, static_cast<float>(w - 1));
@@ -154,11 +184,8 @@ struct LensSetup {
     lfModifier* mod = nullptr;
     int applied = 0;
 
-    ~LensSetup() {
-        delete mod;
-        if (lenses) lf_free(lenses);
-        if (cams) lf_free(cams);
-    }
+    // cams/lenses thuộc g_match_cache, không giải phóng ở đây.
+    ~LensSetup() { delete mod; }
 
     // RK_OK, RK_NO_PROFILE.
     int find(const rk_metadata* meta, char* err, size_t err_len) {
@@ -166,11 +193,21 @@ struct LensSetup {
             set_err(err, err_len, "file không có thông tin ống kính");
             return RK_NO_PROFILE;
         }
-        std::lock_guard<std::mutex> lock(g_lens_mutex);
-        lfDatabase* db = database();
-        cams = db->FindCamerasExt(meta->make, meta->model, 0);
-        const lfCamera* cam = cams ? cams[0] : nullptr;
-        lenses = db->FindLenses(cam, nullptr, meta->lens, 0);
+        {
+            std::lock_guard<std::mutex> lock(g_lens_mutex);
+            std::string key = std::string(meta->make) + '\x1f' + meta->model + '\x1f' + meta->lens;
+            auto it = g_match_cache.find(key);
+            if (it == g_match_cache.end()) {
+                lfDatabase* db = database();
+                LensMatch m;
+                m.cams = db->FindCamerasExt(meta->make, meta->model, 0);
+                const lfCamera* cam = m.cams ? m.cams[0] : nullptr;
+                m.lenses = db->FindLenses(cam, nullptr, meta->lens, 0);
+                it = g_match_cache.emplace(std::move(key), m).first;
+            }
+            cams = it->second.cams;
+            lenses = it->second.lenses;
+        }
         if (!lenses || !lenses[0]) {
             set_err(err, err_len, std::string("không có hồ sơ Lensfun cho: ") + meta->lens);
             return RK_NO_PROFILE;
@@ -293,21 +330,27 @@ extern "C" int rk_lens_correct_region(const float* src, int32_t sx, int32_t sy, 
     ls.build(meta, flags, w, h);
 
     // Tối góc áp lên bản sao cửa sổ nguồn (toạ độ tuyệt đối sx, sy), trước khi lấy mẫu hình học.
+    // Cả hai bước chia theo hàng cho nhiều luồng.
     std::vector<float> win(src, src + static_cast<size_t>(sw) * sh * 3);
     if (ls.vignetting()) {
-        ls.mod->ApplyColorModification(win.data(), static_cast<float>(sx), static_cast<float>(sy), sw, sh,
-                                       LF_CR_3(RED, GREEN, BLUE), sw * 3 * static_cast<int>(sizeof(float)));
+        parallel_rows(sh, 16, [&](int a, int b) {
+            ls.mod->ApplyColorModification(win.data() + static_cast<size_t>(a) * sw * 3, static_cast<float>(sx),
+                                           static_cast<float>(sy + a), sw, b - a, LF_CR_3(RED, GREEN, BLUE),
+                                           sw * 3 * static_cast<int>(sizeof(float)));
+        });
     }
-    std::vector<float> coords(static_cast<size_t>(rw) * 6);
-    for (int y = 0; y < rh; ++y) {
-        row_coords(ls, rx, ry + y, rw, coords.data());
-        float* row = dst + static_cast<size_t>(y) * rw * 3;
-        for (int x = 0; x < rw; ++x) {
-            const float* cxy = &coords[static_cast<size_t>(x) * 6];
-            for (int c = 0; c < 3; ++c)
-                row[x * 3 + c] = sample(win, sw, sh, cxy[c * 2] - sx, cxy[c * 2 + 1] - sy, c);
+    parallel_rows(rh, 16, [&](int a, int b) {
+        std::vector<float> coords(static_cast<size_t>(rw) * 6);
+        for (int y = a; y < b; ++y) {
+            row_coords(ls, rx, ry + y, rw, coords.data());
+            float* row = dst + static_cast<size_t>(y) * rw * 3;
+            for (int x = 0; x < rw; ++x) {
+                const float* cxy = &coords[static_cast<size_t>(x) * 6];
+                for (int c = 0; c < 3; ++c)
+                    row[x * 3 + c] = sample(win, sw, sh, cxy[c * 2] - sx, cxy[c * 2 + 1] - sy, c);
+            }
         }
-    }
+    });
     return RK_OK;
 }
 
