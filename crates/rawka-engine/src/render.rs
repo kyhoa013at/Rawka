@@ -1,4 +1,5 @@
-//! Kết xuất tuyến tính theo vùng: giảm nhiễu -> sửa ống kính -> hình học (xoay/cắt) -> lấy mẫu.
+//! Kết xuất tuyến tính theo vùng: giảm nhiễu -> làm nét -> sửa ống kính -> hình học (xoay/cắt)
+//! -> lấy mẫu.
 //!
 //! Mọi đường kết xuất (ảnh xem trước, vùng 100%, xuất file theo dải) đều đi qua
 //! `render_linear`, chỉ khác mức phân giải nguồn và vùng đầu ra. Nhờ vậy xem 100% khớp với
@@ -8,6 +9,7 @@
 use crate::denoise::{self, NoiseSigma};
 use crate::geometry::GeomMap;
 use crate::params::EditParams;
+use crate::sharpen::Sharpen;
 use crate::Result;
 use rawka_sys::{has_lensfun, LinearImage, Metadata, Rect};
 use rayon::prelude::*;
@@ -128,11 +130,16 @@ pub fn render_linear(
         lens_win = rawka_sys::lens_source_window(meta, flags, lw, lh, bbox)?;
     }
     let nr = p.nr_luma > 0.0 || p.nr_chroma > 0.0;
+    let sharp = Sharpen::from_params(p, f);
+    let margin = if nr { denoise::MARGIN } else { 0 } + sharp.map_or(0, |s| s.margin());
     let win = lens_win.unwrap_or(bbox);
-    let win = if nr { clamp_rect(expand(win, denoise::MARGIN), lw, lh) } else { win };
+    let win = if margin > 0 { clamp_rect(expand(win, margin), lw, lh) } else { win };
     let mut buf = crop_window(level.img, win);
     if nr {
         denoise::denoise(&mut buf, win.w as usize, win.h as usize, level.noise, p.nr_luma, p.nr_chroma);
+    }
+    if let Some(s) = &sharp {
+        crate::sharpen::apply(&mut buf, win.w as usize, win.h as usize, s);
     }
 
     // Ảnh đã sửa ống kính trên vùng bbox (hoặc chính cửa sổ khi không sửa).
@@ -187,7 +194,7 @@ mod tests {
     }
 
     fn params(g: Geometry) -> EditParams {
-        EditParams { geometry: g, nr_luma: 0.0, nr_chroma: 0.0, ..Default::default() }
+        EditParams { geometry: g, nr_luma: 0.0, nr_chroma: 0.0, sharpen: 0.0, ..Default::default() }
     }
 
     #[test]
@@ -213,6 +220,58 @@ mod tests {
         let out = render_linear(&lvl, 40, 30, &Metadata::default(), &params(g), r).unwrap();
         // Điểm đầu ra đầu tiên phủ x gốc 20..22 -> trung bình 20.5.
         assert!((out.data[0] - 20.5).abs() < 1e-4, "{}", out.data[0]);
+    }
+
+    #[test]
+    fn sharpened_region_matches_full_render() {
+        // Ảnh có cạnh và chi tiết: vùng con kết xuất riêng phải trùng với phần tương ứng của ảnh
+        // kết xuất toàn bộ (lề quanh vùng đủ cho làm nét).
+        let (w, h) = (60u32, 40u32);
+        let mut data = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let v = 0.05 + 0.3 * (((x / 5 + y / 7) % 2) as f32) + 0.01 * ((x * 31 + y * 17) % 7) as f32;
+                data.extend_from_slice(&[v, v * 0.9, v * 0.8]);
+            }
+        }
+        let img = LinearImage { width: w, height: h, data };
+        let lvl = Level { img: &img, factor: 1.0, noise: [0.0; 3] };
+        let p = EditParams { sharpen: 100.0, sharpen_radius: 1.5, ..params(Geometry::default()) };
+        let full = render_linear(
+            &lvl,
+            w,
+            h,
+            &Metadata::default(),
+            &p,
+            Region { x: 0.0, y: 0.0, out_w: w, out_h: h, scale: 1.0 },
+        )
+        .unwrap();
+        let sub = render_linear(
+            &lvl,
+            w,
+            h,
+            &Metadata::default(),
+            &p,
+            Region { x: 20.0, y: 10.0, out_w: 15, out_h: 12, scale: 1.0 },
+        )
+        .unwrap();
+        for j in 0..12usize {
+            for i in 0..15usize {
+                let a = &sub.data[(j * 15 + i) * 3..][..3];
+                let b = &full.data[((j + 10) * w as usize + i + 20) * 3..][..3];
+                assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5), "({i},{j}) {a:?} {b:?}");
+            }
+        }
+        let plain = render_linear(
+            &lvl,
+            w,
+            h,
+            &Metadata::default(),
+            &params(Geometry::default()),
+            Region { x: 0.0, y: 0.0, out_w: w, out_h: h, scale: 1.0 },
+        )
+        .unwrap();
+        assert!(plain.data.iter().zip(&full.data).any(|(a, b)| (a - b).abs() > 0.01));
     }
 
     #[test]

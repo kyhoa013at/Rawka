@@ -6,7 +6,7 @@
 //! (theo kích thước và thời gian sửa). Phần đọc file chạy ngoài khoá, song song.
 
 use crate::library::{is_raw, PhotoEntry};
-use crate::params::{self, ColorLabel, EditParams, Flag, LibraryMeta};
+use crate::params::{self, ColorLabel, Flag, LibraryMeta};
 use crate::{EngineError, Result};
 use rayon::prelude::*;
 use rusqlite::{params, Connection};
@@ -114,7 +114,7 @@ fn flag_from(s: Option<String>) -> Option<Flag> {
 /// Đọc đủ thông tin của một file RAW để ghi vào catalog.
 fn read_row(path: &Path, size: u64, mt: i64) -> Row {
     let (own, edited) = match params::load_summary(path) {
-        Some((lib, p)) => (lib, p != EditParams::default()),
+        Some((lib, p)) => (lib, !p.is_unedited()),
         None => (LibraryMeta::default(), false),
     };
     let meta = crate::xmp::effective(path, own);

@@ -4,10 +4,12 @@
 //! Thứ tự xử lý trên dữ liệu tuyến tính Rec.2020:
 //!   1. Ma trận "develop" = cân bằng trắng (thích nghi Bradford) × phơi sáng 2^EV
 //!   2. Tone mapping sigmoid theo từng kênh (độ tương phản điều khiển độ dốc,
-//!      thanh Trắng âm nới điểm trắng cảnh để cứu vùng cháy)
+//!      thanh Trắng âm nới điểm trắng cảnh để cứu vùng cháy), rồi dựng lại kênh giữa để giữ
+//!      sắc độ (`hue_preserve`, cách của darktable sigmoid)
 //!   3. LUT tông theo từng kênh (tra theo thang cảm nhận y^(1/2.2)):
 //!      vùng sáng/tối/trắng/đen tham số + đường cong RGB + đường cong R/G/B
-//!   4. HSL theo 8 dải màu trong không gian Oklab (giữ độ sáng cảm nhận khi đổi sắc)
+//!   4. HSL theo 8 dải màu, rồi bão hoà chung + vibrance, trong không gian Oklab (giữ độ sáng
+//!      cảm nhận khi đổi sắc)
 //!   5. Ra màn hình/xuất file: Rec.2020 -> sRGB (LittleCMS khi xuất, ma trận + OETF khi xem trước)
 
 use crate::masks::{display_adjust, Locals, PixelMap, FLAG_ACTIVE, FLAG_DISPLAY, FLAG_SCENE, LUMA_REC2020, MAX_MASKS};
@@ -107,6 +109,85 @@ pub fn white_balance_matrix(temperature: f32, tint: f32) -> Mat3 {
     mul(&invert(&REC2020_TO_XYZ), &mul(&adapt_xyz, &REC2020_TO_XYZ))
 }
 
+/// Giới hạn của `EditParams::temperature` (độ lệch mired so với lúc chụp) mà ma trận cân trắng
+/// biểu diễn được: nguồn sáng giả định phải nằm trong 1667..25000 K của `planckian_xy`.
+pub const TEMPERATURE_MIN: f32 = -440.0;
+pub const TEMPERATURE_MAX: f32 = 110.0;
+
+fn xy_to_uv(x: f64, y: f64) -> (f64, f64) {
+    let d = -2.0 * x + 12.0 * y + 3.0;
+    (4.0 * x / d, 6.0 * y / d)
+}
+
+/// Nhiệt độ màu tương quan (K) và Duv của điểm `xy`: điểm gần nhất trên đường Planck trong không
+/// gian uv CIE 1960 (Duv dương = phía trên đường Planck, ngả lục).
+pub fn xy_to_cct(x: f64, y: f64) -> (f64, f64) {
+    let (u, v) = xy_to_uv(x, y);
+    let dist = |mired: f64| {
+        let (pu, pv) = {
+            let (px, py) = planckian_xy(1.0e6 / mired);
+            xy_to_uv(px, py)
+        };
+        ((u - pu).powi(2) + (v - pv).powi(2), v - pv)
+    };
+    // Lưới thô theo mired, rồi tìm tam phân quanh điểm tốt nhất.
+    let mut best = 40.0;
+    let mut m = 40.0;
+    while m <= 600.0 {
+        if dist(m).0 < dist(best).0 {
+            best = m;
+        }
+        m += 2.0;
+    }
+    let (mut lo, mut hi) = ((best - 2.0f64).max(40.0), (best + 2.0f64).min(600.0));
+    for _ in 0..40 {
+        let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+        if dist(a).0 < dist(b).0 {
+            hi = b;
+        } else {
+            lo = a;
+        }
+    }
+    let mired = (lo + hi) / 2.0;
+    let (d2, dv) = dist(mired);
+    (1.0e6 / mired, d2.sqrt().copysign(dv))
+}
+
+/// Nhiệt độ màu (K) của nguồn sáng lúc chụp, suy từ hệ số cân trắng của máy và ma trận màu
+/// XYZ -> camera. `None` nếu không có ma trận (ảnh đơn sắc) hoặc kết quả vô lý.
+pub fn as_shot_kelvin(wb_as_shot: [f32; 3], xyz_to_cam: [f32; 9]) -> Option<f64> {
+    if xyz_to_cam.iter().all(|v| *v == 0.0) || wb_as_shot.iter().any(|v| v.is_nan() || *v <= 0.0) {
+        return None;
+    }
+    let m: Mat3 = [0, 1, 2].map(|i| [0, 1, 2].map(|j| xyz_to_cam[i * 3 + j] as f64));
+    let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    // Vật xám dưới nguồn sáng lúc chụp cho tín hiệu camera tỉ lệ 1 / hệ số cân trắng.
+    let neutral = wb_as_shot.map(|w| 1.0 / w as f64);
+    let xyz = mul_vec(&invert(&m), neutral);
+    let s = xyz[0] + xyz[1] + xyz[2];
+    if s.is_nan() || s <= 0.0 || xyz.iter().any(|v| *v < 0.0) {
+        return None;
+    }
+    let (k, duv) = xy_to_cct(xyz[0] / s, xyz[1] / s);
+    (k > 1700.0 && k < 24000.0 && duv.abs() < 0.05).then_some(k)
+}
+
+/// Độ lệch nhiệt độ (`EditParams::temperature`) để ảnh trông như được cân trắng cho nguồn sáng
+/// `kelvin`, khi lúc chụp là `as_shot`. Theo thang mired, nên cùng một khoảng trên thanh trượt
+/// cho cùng mức đổi màu ở mọi nhiệt độ.
+pub fn kelvin_to_temperature(as_shot: f64, kelvin: f64) -> f32 {
+    (1.0e6 / as_shot - 1.0e6 / kelvin) as f32
+}
+
+/// Ngược của `kelvin_to_temperature`.
+pub fn temperature_to_kelvin(as_shot: f64, temperature: f32) -> f64 {
+    1.0e6 / (1.0e6 / as_shot - temperature as f64)
+}
+
 /// Số mẫu của LUT tông cho mỗi kênh.
 pub const LUT_SIZE: usize = 1024;
 /// Thang cảm nhận dùng để tra LUT và cho toạ độ đường cong: p = y^(1/2.2).
@@ -116,6 +197,10 @@ pub const PERCEPTUAL_GAMMA: f32 = 2.2;
 pub const HSL_CENTERS_DEG: [f32; HSL_BANDS] = [29.0, 58.0, 105.0, 142.0, 195.0, 258.0, 295.0, 330.0];
 /// Xoay sắc tối đa (độ) khi thanh Sắc độ ở ±100.
 pub const HSL_MAX_HUE_SHIFT_DEG: f32 = 30.0;
+/// Sắc độ Oklch của tông da: vibrance dương tăng ít hơn quanh đây.
+pub const SKIN_HUE_DEG: f32 = 55.0;
+/// Độ bão hoà Oklab (chroma) từ đó vibrance gần như không còn tác dụng.
+pub const VIBRANCE_CHROMA: f32 = 0.2;
 
 /// Oklab (Björn Ottosson): sRGB tuyến tính -> LMS.
 const OKLAB_M1_SRGB: Mat3 = [
@@ -169,10 +254,12 @@ pub struct HslConstants {
     pub m2_inv: [[f32; 3]; 3],
     /// Mỗi dải: (xoay sắc theo radian, hệ số bão hoà cộng thêm, độ sáng cộng thêm, tâm dải theo độ).
     pub bands: [[f32; 4]; HSL_BANDS],
+    /// (bão hoà chung, vibrance, 0, 0), mỗi giá trị -1..1.
+    pub global: [f32; 4],
 }
 
 impl HslConstants {
-    fn new(h: &crate::params::Hsl) -> Self {
+    fn new(h: &crate::params::Hsl, saturation: f32, vibrance: f32) -> Self {
         let m1 = mul(&OKLAB_M1_SRGB, &REC2020_TO_SRGB);
         let mut bands = [[0f32; 4]; HSL_BANDS];
         for (i, b) in bands.iter_mut().enumerate() {
@@ -189,6 +276,7 @@ impl HslConstants {
             m2: to_f32(&OKLAB_M2),
             m2_inv: to_f32(&invert(&OKLAB_M2)),
             bands,
+            global: [saturation / 100.0, vibrance / 100.0, 0.0, 0.0],
         }
     }
 
@@ -233,9 +321,25 @@ impl HslConstants {
         let (sn, cs) = (dh * k).sin_cos();
         let a = (lab[1] * cs - lab[2] * sn) * sat;
         let b = (lab[1] * sn + lab[2] * cs) * sat;
-        let lms = mv(&self.m2_inv, [l, a, b]).map(|v| v * v * v);
+        let g = global_color_scale(a, b, hue, self.global);
+        let lms = mv(&self.m2_inv, [l, a * g, b * g]).map(|v| v * v * v);
         mv(&self.m1_inv, lms)
     }
+}
+
+/// Hệ số nhân chroma Oklab của bão hoà chung và vibrance (khớp `global_color_scale` trong WGSL).
+///
+/// Vibrance tác dụng mạnh ở màu nhạt, giảm dần tới `VIBRANCE_CHROMA`; khi tăng thì nhẹ tay hơn
+/// quanh tông da để mặt người không bị cam.
+#[inline]
+fn global_color_scale(a: f32, b: f32, hue_deg: f32, g: [f32; 4]) -> f32 {
+    let mut v = g[1];
+    if v > 0.0 {
+        let d = ((hue_deg - SKIN_HUE_DEG + 540.0) % 360.0 - 180.0).abs();
+        v *= 1.0 - 0.6 * (1.0 - smoothstep(10.0, 40.0, d));
+    }
+    let c = (a * a + b * b).sqrt();
+    ((1.0 + g[0]) * (1.0 + v * (1.0 - smoothstep(0.0, VIBRANCE_CHROMA, c)))).max(0.0)
 }
 
 /// Hệ số chuẩn hoá cho trọng số vùng tối/sáng p(1-p)^3 (đỉnh tại p = 0.25 bằng 1).
@@ -346,6 +450,8 @@ pub struct DevelopConstants {
     pub contrast_c: f32,
     pub sig_a: f32,
     pub sig_k: f32,
+    /// Mức giữ sắc độ khi nén tông (0..1), xem `tone_rgb`.
+    pub hue_preserve: f32,
     /// LUT tông (xem `build_tone_lut`); `None` = bỏ qua bước này.
     pub tone_lut: Option<Vec<f32>>,
     /// HSL; `None` = bỏ qua.
@@ -377,8 +483,17 @@ impl DevelopConstants {
         let k = wc * gc * (gd - 1.0) / (gc - gd * wc);
         let a = (wc + k) / wc;
         let tone_lut = build_tone_lut(p);
-        let hsl = (!p.hsl.is_neutral()).then(|| HslConstants::new(&p.hsl));
-        DevelopConstants { matrix, contrast_c: c as f32, sig_a: a as f32, sig_k: k as f32, tone_lut, hsl }
+        let color = !p.hsl.is_neutral() || p.saturation != 0.0 || p.vibrance != 0.0;
+        let hsl = color.then(|| HslConstants::new(&p.hsl, p.saturation, p.vibrance));
+        DevelopConstants {
+            matrix,
+            contrast_c: c as f32,
+            sig_a: a as f32,
+            sig_k: k as f32,
+            hue_preserve: p.hue_preserve / 100.0,
+            tone_lut,
+            hsl,
+        }
     }
 
     /// Xử lý một điểm ảnh: Rec.2020 tuyến tính cảnh -> Rec.2020 tuyến tính hiển thị (0..1).
@@ -396,7 +511,7 @@ impl DevelopConstants {
     /// Sau ma trận develop: sigmoid, LUT tông, HSL.
     #[inline]
     fn finish(&self, v: [f32; 3]) -> [f32; 3] {
-        let mut d = v.map(|x| self.tone(x));
+        let mut d = self.tone_rgb(v);
         if let Some(lut) = &self.tone_lut {
             for (c, x) in d.iter_mut().enumerate() {
                 *x = lut_lookup(&lut[c * LUT_SIZE..(c + 1) * LUT_SIZE], *x);
@@ -441,11 +556,53 @@ impl DevelopConstants {
         (d, loc.overlay.map_or(0.0, |k| w[k]))
     }
 
+    /// Sigmoid từng kênh, rồi dựng lại kênh có giá trị ở giữa sao cho tỉ lệ
+    /// (giữa − nhỏ) / (lớn − nhỏ) như trước khi nén, tức là giữ sắc độ. Kênh lớn và nhỏ vẫn nén
+    /// riêng nên màu rất sáng vẫn nhạt dần về trắng. Khớp `tone_rgb` trong WGSL.
+    #[inline]
+    pub fn tone_rgb(&self, v: [f32; 3]) -> [f32; 3] {
+        let mut d = v.map(|x| self.tone(x));
+        if self.hue_preserve <= 0.0 {
+            return d;
+        }
+        let (hi, mid, lo) = order3(v);
+        let (x_hi, x_lo) = (v[hi].max(0.0), v[lo].max(0.0));
+        let span = x_hi - x_lo;
+        if span > 1e-9 {
+            let r = ((v[mid].max(0.0) - x_lo) / span).clamp(0.0, 1.0);
+            let target = d[lo] + (d[hi] - d[lo]) * r;
+            d[mid] += (target - d[mid]) * self.hue_preserve;
+        }
+        d
+    }
+
     #[inline]
     pub fn tone(&self, x: f32) -> f32 {
         let x = x.max(0.0);
         let xc = x.powf(self.contrast_c);
         (self.sig_a * xc / (xc + self.sig_k)).min(1.0)
+    }
+}
+
+/// Chỉ số kênh (lớn nhất, giữa, nhỏ nhất); bằng nhau thì kênh đứng trước được coi là lớn hơn.
+/// Khớp `order3` trong WGSL.
+#[inline]
+pub fn order3(v: [f32; 3]) -> (usize, usize, usize) {
+    let [r, g, b] = v;
+    if r >= g {
+        if g >= b {
+            (0, 1, 2)
+        } else if r >= b {
+            (0, 2, 1)
+        } else {
+            (2, 0, 1)
+        }
+    } else if r >= b {
+        (1, 0, 2)
+    } else if g >= b {
+        (1, 2, 0)
+    } else {
+        (2, 1, 0)
     }
 }
 
@@ -656,7 +813,7 @@ mod tests {
         let mut p = EditParams::default();
         p.hsl.saturation = [-100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         p.hsl.luminance[0] = 100.0;
-        let h = HslConstants::new(&p.hsl);
+        let h = HslConstants::new(&p.hsl, 0.0, 0.0);
         let grey = [0.3f32; 3];
         let g = h.apply(grey);
         assert!(g.iter().all(|v| (v - 0.3).abs() < 1e-4), "{g:?}");
@@ -674,10 +831,80 @@ mod tests {
     fn hsl_hue_shift_rotates_green_towards_yellow() {
         let mut p = EditParams::default();
         p.hsl.hue[3] = -100.0; // lục -> về phía vàng
-        let h = HslConstants::new(&p.hsl);
+        let h = HslConstants::new(&p.hsl, 0.0, 0.0);
         let green = mv(&to_f32(&invert(&REC2020_TO_SRGB)), [0.1, 0.5, 0.1]);
         let out = mv(&to_f32(&REC2020_TO_SRGB), h.apply(green));
         assert!(out[0] > 0.15 && out[1] > 0.3, "{out:?}");
+    }
+
+    fn chroma_of(c: &DevelopConstants, rgb: [f32; 3]) -> f32 {
+        let h = HslConstants::new(&Default::default(), 0.0, 0.0);
+        let lab = mv(&h.m2, mv(&h.m1, c.apply(rgb)).map(cbrt_signed));
+        (lab[1] * lab[1] + lab[2] * lab[2]).sqrt()
+    }
+
+    #[test]
+    fn vibrance_boosts_muted_colors_more_and_saturation_minus_100_is_grey() {
+        let base = DevelopConstants::from_params(&EditParams::default());
+        let vib = DevelopConstants::from_params(&EditParams { vibrance: 80.0, ..Default::default() });
+        // Lam nhạt (không phải tông da) và lam rực.
+        let muted = [0.10f32, 0.11, 0.14];
+        let vivid = [0.02f32, 0.05, 0.40];
+        let gain = |rgb| chroma_of(&vib, rgb) / chroma_of(&base, rgb);
+        assert!(gain(muted) > 1.3, "{}", gain(muted));
+        assert!(gain(vivid) < 1.1, "{}", gain(vivid));
+        // Tông da tăng ít hơn màu nhạt khác.
+        let skin = [0.30f32, 0.17, 0.10];
+        assert!(gain(skin) < gain(muted), "{} {}", gain(skin), gain(muted));
+        // Xám vẫn xám.
+        let g = vib.apply([0.2; 3]);
+        assert!((g[0] - g[1]).abs() < 1e-4 && (g[1] - g[2]).abs() < 1e-4, "{g:?}");
+        let bw = DevelopConstants::from_params(&EditParams { saturation: -100.0, ..Default::default() });
+        assert!(chroma_of(&bw, vivid) < 1e-3);
+        let sat = DevelopConstants::from_params(&EditParams { saturation: 50.0, ..Default::default() });
+        assert!(chroma_of(&sat, vivid) > chroma_of(&base, vivid) * 1.2);
+    }
+
+    #[test]
+    fn hue_preserving_tone_keeps_channel_ratio() {
+        let ratio = |v: [f32; 3]| {
+            let (hi, mid, lo) = order3(v);
+            (v[mid] - v[lo]) / (v[hi] - v[lo])
+        };
+        // Cam rất sáng (vượt mức trắng): sigmoid từng kênh làm nó ngả vàng.
+        let orange = [3.0f32, 0.9, 0.2];
+        let per_channel = DevelopConstants::from_params(&EditParams { hue_preserve: 0.0, ..Default::default() });
+        let preserve = DevelopConstants::from_params(&EditParams { hue_preserve: 100.0, ..Default::default() });
+        let (a, b) = (per_channel.tone_rgb(orange), preserve.tone_rgb(orange));
+        assert!((ratio(b) - ratio(orange)).abs() < 1e-5, "{b:?}");
+        assert!(ratio(a) > ratio(orange) + 0.1, "{a:?}");
+        // Kênh lớn nhất và nhỏ nhất không đổi; xám không đổi.
+        assert_eq!((a[0], a[2]), (b[0], b[2]));
+        assert_eq!(preserve.tone_rgb([0.3; 3]), per_channel.tone_rgb([0.3; 3]));
+        assert_eq!(order3([1.0, 1.0, 0.5]), (0, 1, 2));
+        assert_eq!(order3([0.1, 0.5, 0.3]), (1, 2, 0));
+    }
+
+    #[test]
+    fn cct_roundtrip_and_as_shot() {
+        for k in [2000.0, 2850.0, 4000.0, 5500.0, 6504.0, 9000.0, 15000.0] {
+            let (x, y) = planckian_xy(k);
+            let (t, duv) = xy_to_cct(x, y);
+            assert!((t - k).abs() / k < 0.002 && duv.abs() < 1e-6, "{k}: {t} {duv}");
+        }
+        // D65 nằm trên đường Planck một chút (Duv ~ +0.003).
+        let (t, duv) = xy_to_cct(D65_XY.0, D65_XY.1);
+        assert!((t - 6504.0).abs() < 60.0 && duv > 0.0 && duv < 0.006, "{t} {duv}");
+        // Máy "lý tưởng": camera RGB = XYZ. Hệ số cân trắng cho vật xám dưới nguồn 3200 K.
+        let id = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let xyz = xy_to_xyz(planckian_xy(3200.0));
+        let wb = [xyz[1] / xyz[0], 1.0, xyz[1] / xyz[2]].map(|v| v as f32);
+        let k = as_shot_kelvin(wb, id).unwrap();
+        assert!((k - 3200.0).abs() < 10.0, "{k}");
+        assert!(as_shot_kelvin(wb, [0.0; 9]).is_none());
+        // Đổi qua lại K <-> độ lệch.
+        let t = kelvin_to_temperature(5000.0, 6500.0);
+        assert!(t > 0.0 && (temperature_to_kelvin(5000.0, t) - 6500.0).abs() < 0.01);
     }
 
     #[test]

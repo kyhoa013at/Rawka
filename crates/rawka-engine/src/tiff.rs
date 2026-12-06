@@ -1,9 +1,11 @@
-//! Ghi TIFF RGB 16-bit (baseline, little-endian), nén Deflate với predictor ngang, nhúng ICC.
+//! Ghi TIFF RGB 16-bit (baseline, little-endian), nén Deflate với predictor ngang, nhúng ICC và
+//! (tuỳ chọn) EXIF + XMP.
 //!
 //! Ghi theo dải khi ảnh đang được kết xuất nên không phải giữ cả ảnh 16-bit trong bộ nhớ:
 //! header trước, các strip lần lượt, IFD ở cuối file rồi quay lại vá vị trí IFD trong header.
 //! Các strip của một lần ghi được nén song song.
 
+use crate::exif::{self, PhotoMeta};
 use flate2::{write::ZlibEncoder, Compression};
 use rayon::prelude::*;
 use std::fs::File;
@@ -85,8 +87,8 @@ impl TiffWriter {
         Ok(())
     }
 
-    /// Ghi IFD (kèm ICC) và đóng file.
-    pub fn finish(mut self, icc: &[u8]) -> std::io::Result<()> {
+    /// Ghi IFD (kèm ICC, và EXIF/XMP nếu có `meta`; `srgb` cho thẻ ColorSpace) rồi đóng file.
+    pub fn finish(mut self, icc: &[u8], meta: Option<(&PhotoMeta, bool)>) -> std::io::Result<()> {
         assert_eq!(self.rows_written, self.height, "chưa ghi đủ số hàng");
         // Dữ liệu ngoài IFD: BitsPerSample, các mảng strip, độ phân giải, tên phần mềm, ICC.
         let mut extra: Vec<u8> = Vec::new();
@@ -105,8 +107,31 @@ impl TiffWriter {
         let offs = if n > 1 { put(&mut extra, &le32(&self.offsets))? } else { self.offsets[0] };
         let cnts = if n > 1 { put(&mut extra, &le32(&self.counts))? } else { self.counts[0] };
         let res = put(&mut extra, &le32(&[300, 1]))?;
-        let sw = put(&mut extra, b"Rawka\0")?;
+        let sw_bytes = format!("{}\0", exif::SOFTWARE);
+        let sw = put(&mut extra, sw_bytes.as_bytes())?;
         let icc_off = if icc.is_empty() { 0 } else { put(&mut extra, icc)? };
+        // EXIF: thẻ IFD0 (máy, ngày giờ) + Exif IFD con nằm trong vùng dữ liệu; XMP ở thẻ 700.
+        let mut meta_tags: Vec<(u16, u16, u32, u32)> = Vec::new();
+        if let Some((m, srgb)) = meta {
+            for (tag, v) in exif::ifd0_entries(m) {
+                if let exif::Val::Ascii(text) = v {
+                    if tag != 0x0131 {
+                        let bytes = format!("{}\0", text.replace('\0', ""));
+                        let off = put(&mut extra, bytes.as_bytes())?;
+                        meta_tags.push((tag, 2, bytes.len() as u32, off));
+                    }
+                }
+            }
+            let at = u32::try_from(base + extra.len() as u64).map_err(|_| too_big())?;
+            extra.extend(exif::write_ifd(&exif::exif_entries(m, srgb), at, 0));
+            if extra.len() % 2 == 1 {
+                extra.push(0);
+            }
+            meta_tags.push((34665, 4, 1, at));
+            let xmp = exif::xmp_packet(m);
+            let off = put(&mut extra, xmp.as_bytes())?;
+            meta_tags.push((700, 1, xmp.len() as u32, off));
+        }
         let ifd_pos = u32::try_from(base + extra.len() as u64).map_err(|_| too_big())?;
 
         // (tag, kiểu, số phần tử, giá trị/offset). Kiểu: 2 ASCII, 3 SHORT, 4 LONG, 5 RATIONAL, 7 UNDEFINED.
@@ -125,12 +150,14 @@ impl TiffWriter {
             (283, 5, 1, res),
             (284, 3, 1, 1), // xen kẽ
             (296, 3, 1, 2), // inch
-            (305, 2, 6, sw),
+            (305, 2, sw_bytes.len() as u32, sw),
             (317, 3, 1, 2), // predictor ngang
         ];
         if !icc.is_empty() {
             tags.push((34675, 7, icc.len() as u32, icc_off));
         }
+        tags.extend(meta_tags);
+        tags.sort_by_key(|t| t.0);
         let mut ifd = Vec::with_capacity(2 + tags.len() * 12 + 4);
         ifd.extend_from_slice(&(tags.len() as u16).to_le_bytes());
         for (tag, ty, count, val) in tags {
@@ -176,7 +203,9 @@ mod tests {
         t.write_rows(&px[..split]).unwrap();
         t.write_rows(&px[split..]).unwrap();
         let icc = b"fake-icc-profile".to_vec();
-        t.finish(&icc).unwrap();
+        let meta =
+            PhotoMeta { make: "Nikon".into(), datetime: Some("2023:01:02 03:04:05".into()), ..Default::default() };
+        t.finish(&icc, Some((&meta, false))).unwrap();
 
         let b = std::fs::read(&path).unwrap();
         std::fs::remove_dir_all(&dir).ok();
@@ -199,6 +228,15 @@ mod tests {
         assert_eq!(ns, h.div_ceil(ROWS_PER_STRIP));
         let (_, icn, ico) = tag[&34675];
         assert_eq!(&b[ico as usize..(ico + icn) as usize], &icc[..]);
+        let (_, n, off) = tag[&271];
+        assert_eq!(&b[off as usize..(off + n) as usize], b"Nikon\0");
+        let (_, n, off) = tag[&306];
+        assert_eq!(&b[off as usize..(off + n) as usize], b"2023:01:02 03:04:05\0");
+        let (_, n, off) = tag[&700];
+        assert!(std::str::from_utf8(&b[off as usize..(off + n) as usize]).unwrap().contains("xmp:Rating"));
+        let exif_at = tag[&34665].2 as usize;
+        let ne = u16le(&b, exif_at) as usize;
+        assert!(ne > 0 && (0..ne).any(|k| u16le(&b, exif_at + 2 + k * 12) == 0xA001));
         let mut back: Vec<u16> = Vec::new();
         for s in 0..ns as usize {
             let off = u32le(&b, so as usize + s * 4) as usize;

@@ -1,4 +1,5 @@
-// Hộp thoại Xuất: định dạng (JPEG / TIFF 16-bit), chất lượng, không gian màu, kích thước.
+// Hộp thoại Xuất: định dạng (JPEG / TIFF 16-bit), chất lượng, không gian màu, kích thước, làm nét
+// đầu ra, ghi thông tin chụp (EXIF/XMP).
 // Một ảnh (ảnh đang chỉnh, theo tham số hiện tại) hoặc nhiều ảnh (chọn trong Thư viện, theo
 // sidecar của từng ảnh) vào một thư mục. Dùng chung `T`, `invoke`, `$`, `state`, `saveNow`,
 // `setBusy`, `showError` của main.js.
@@ -6,7 +7,7 @@
 
 window.Exporter = (() => {
   const OPTS_KEY = 'rawka.export.options';
-  const DEFAULT_OPTS = { format: 'jpeg', quality: 92, color_space: 'srgb', long_edge: 0 };
+  const DEFAULT_OPTS = { format: 'jpeg', quality: 92, color_space: 'srgb', long_edge: 0, output_sharpen: 'none', metadata: true };
   const EXT = { jpeg: 'jpg', tiff16: 'tif' };
   const FILTER = { jpeg: { name: 'JPEG', extensions: ['jpg', 'jpeg'] }, tiff16: { name: 'TIFF', extensions: ['tif', 'tiff'] } };
 
@@ -29,6 +30,8 @@ window.Exporter = (() => {
       quality: Math.max(1, Math.min(100, Number($('exp-quality').value) || 92)),
       color_space: $('exp-space').value,
       long_edge: resize ? Math.max(16, Number($('exp-long-edge').value) || 0) : 0,
+      output_sharpen: $('exp-sharpen').value,
+      metadata: $('exp-metadata').checked,
     };
   }
 
@@ -55,6 +58,8 @@ window.Exporter = (() => {
     $('exp-space').value = o.color_space;
     $('exp-resize').checked = o.long_edge > 0;
     $('exp-long-edge').value = o.long_edge > 0 ? o.long_edge : 2048;
+    $('exp-sharpen').value = o.output_sharpen;
+    $('exp-metadata').checked = o.metadata !== false;
     $('exp-title').textContent = m.kind === 'batch' ? `Xuất ${m.paths.length} ảnh` : 'Xuất ảnh';
     $('exp-sub').textContent = m.kind === 'batch'
       ? 'Mỗi ảnh xuất theo chỉnh sửa đã lưu của nó, vào thư mục bạn chọn.'

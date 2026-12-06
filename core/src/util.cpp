@@ -1,5 +1,6 @@
 #include "internal.h"
 #include <lcms2.h>
+#include <ctime>
 #include <string>
 #ifdef RAWKA_HAVE_LENSFUN
 #include <lensfun.h>
@@ -21,6 +22,18 @@ extern "C" const char* rk_version(void) {
         return s;
     }();
     return v.c_str();
+}
+
+extern "C" int rk_local_datetime(int64_t unix_seconds, char* buf, size_t buf_len) {
+    if (!buf || buf_len < 20 || unix_seconds <= 0) return RK_ERR_ARG;
+    std::time_t t = static_cast<std::time_t>(unix_seconds);
+    std::tm tm{};
+#ifdef _WIN32
+    if (localtime_s(&tm, &t) != 0) return RK_ERR_ARG;
+#else
+    if (!localtime_r(&t, &tm)) return RK_ERR_ARG;
+#endif
+    return std::strftime(buf, buf_len, "%Y:%m:%d %H:%M:%S", &tm) == 19 ? RK_OK : RK_ERR_ARG;
 }
 
 extern "C" void rk_image_free(rk_image* img) { delete img; }

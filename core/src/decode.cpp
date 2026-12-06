@@ -219,6 +219,9 @@ int decode_impl(const char* path, const rk_decode_options* opts, rk_alloc_fn all
         float g = c.cam_mul[1] > 0 ? c.cam_mul[1] : 1.0f;
         for (int i = 0; i < 3; ++i) out_meta->wb_as_shot[i] = c.cam_mul[i] > 0 ? c.cam_mul[i] / g : 1.0f;
         for (int i = 0; i < 9; ++i) out_meta->cam_to_rec2020[i] = M[i];
+        if (have_matrix && lr->imgdata.idata.colors == 3)
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) out_meta->xyz_to_cam[i * 3 + j] = c.cam_xyz[i][j];
     }
 
     // Khôi phục vùng cháy: sau xử lý, pre_mul đã chia cho hệ số lớn nhất (max = 1); kênh c bão hoà

@@ -98,6 +98,16 @@
         </label>
         <div class="hint"><span id="profile-hint"></span> <button id="profile-dirs" class="link" title="Thêm thư mục chứa file .dcp (tìm cả thư mục con)">Thư mục hồ sơ…</button></div>
         <div class="group-label">Cân bằng trắng</div>
+        <select id="wb-preset" class="wide-select" title="Cân bằng trắng theo nguồn sáng (nhiệt độ màu tuyệt đối)">
+          <option value="as_shot">Như lúc chụp</option>
+          <option value="custom">Tuỳ chỉnh</option>
+          <option value="5500">Ánh nắng (5500 K)</option>
+          <option value="6500">Trời mây (6500 K)</option>
+          <option value="7500">Bóng râm (7500 K)</option>
+          <option value="2850">Đèn sợi đốt (2850 K)</option>
+          <option value="3800">Huỳnh quang (3800 K)</option>
+          <option value="5500f">Đèn flash (5500 K)</option>
+        </select>
         <div class="slider" data-key="temperature" data-min="-100" data-max="100" data-step="1" data-label="Nhiệt độ" data-class="temp"></div>
         <div class="slider" data-key="tint" data-min="-100" data-max="100" data-step="1" data-label="Tint" data-class="tint"></div>
         <div class="group-label">Tông</div>
@@ -107,6 +117,10 @@
         <div class="slider" data-key="shadows" data-min="-100" data-max="100" data-step="1" data-label="Vùng tối"></div>
         <div class="slider" data-key="whites" data-min="-100" data-max="100" data-step="1" data-label="Trắng"></div>
         <div class="slider" data-key="blacks" data-min="-100" data-max="100" data-step="1" data-label="Đen"></div>
+        <div class="slider" data-key="hue_preserve" data-min="0" data-max="100" data-step="1" data-label="Giữ sắc độ" data-unit="%" title="Giữ nguyên sắc độ khi nén vùng sáng: 0% = nén từng kênh (màu rất sáng ngả vàng/lơ, như bản cũ), 100% = giữ sắc độ"></div>
+        <div class="group-label">Màu sắc</div>
+        <div class="slider" data-key="vibrance" data-min="-100" data-max="100" data-step="1" data-label="Vibrance" title="Tăng/giảm bão hoà, mạnh ở màu nhạt, nhẹ tay với tông da"></div>
+        <div class="slider" data-key="saturation" data-min="-100" data-max="100" data-step="1" data-label="Bão hoà" title="Bão hoà đều mọi màu; -100 = đen trắng"></div>
       </section>
       <section class="card" id="mask-card">
         <h3>Mặt nạ <span class="hint-inline">O lớp phủ · Esc bỏ chọn</span></h3>
@@ -206,6 +220,9 @@
       </section>
       <section class="card">
         <h3>Chi tiết</h3>
+        <div class="slider" data-key="sharpen" data-min="0" data-max="150" data-step="1" data-label="Độ nét" title="Làm nét (unsharp mask trên độ sáng). Nhìn rõ ở 100%."></div>
+        <div class="slider compact" data-key="sharpen_radius" data-min="0.5" data-max="3" data-step="0.1" data-label="Bán kính" data-unit=" px"></div>
+        <div class="slider compact" data-key="sharpen_masking" data-min="0" data-max="100" data-step="1" data-label="Che mép" title="Chỉ làm nét ở cạnh rõ, bỏ qua vùng phẳng (trời, da)."></div>
         <div class="slider" data-key="nr_luma" data-min="0" data-max="100" data-step="1" data-label="Giảm nhiễu"></div>
         <div class="slider" data-key="nr_chroma" data-min="0" data-max="100" data-step="1" data-label="Giảm nhiễu màu"></div>
         <label class="field">Demosaic
@@ -218,11 +235,7 @@
           </select>
         </label>
         <label class="check" title="Dựng lại kênh màu bị cắt ở vùng cháy từ các kênh còn lại. Kéo thanh Trắng sang trái để lấy lại chi tiết (đổi sẽ giải mã lại ảnh)."><input type="checkbox" id="highlight-reconstruction" /> Khôi phục vùng cháy</label>
-        <div class="hint">Giảm nhiễu nhìn rõ nhất ở 100% (phím 1).</div>
-      </section>
-      <section class="card muted">
-        <h3>Sắp có</h3>
-        <div class="hint">Độ nét.</div>
+        <div class="hint">Độ nét và giảm nhiễu nhìn rõ nhất ở 100% (phím 1).</div>
       </section>
     </aside>
   </main>
@@ -294,6 +307,7 @@
         </div>
         <button id="lib-open" class="primary wide" disabled>Mở trong Chỉnh sửa</button>
         <button id="lib-export" class="wide" disabled title="Xuất các ảnh đã chọn theo chỉnh sửa đã lưu (Ctrl+Shift+E)">Xuất ảnh đã chọn…</button>
+        <label class="check" title="Ghi sao, nhãn màu (và cờ loại = -1 sao) ra file .xmp cạnh ảnh RAW để Lightroom, Bridge, darktable… đọc được. File .xmp có sẵn chỉ được sửa hai thuộc tính này."><input type="checkbox" id="lib-write-xmp" /> Ghi sao/nhãn ra file .xmp</label>
       </section>
       <section class="card">
         <h3>Thông tin</h3>
@@ -339,6 +353,15 @@
         <label class="check"><input type="checkbox" id="exp-resize" /> Thu nhỏ, cạnh dài</label>
         <span><input id="exp-long-edge" type="number" min="16" max="65535" step="1" /> px</span>
       </div>
+      <label class="field">Làm nét đầu ra
+        <select id="exp-sharpen" title="Bù độ mềm khi thu nhỏ ảnh (cho màn hình, web)">
+          <option value="none">Không</option>
+          <option value="low">Nhẹ</option>
+          <option value="standard">Vừa</option>
+          <option value="high">Mạnh</option>
+        </select>
+      </label>
+      <label class="check" title="Máy ảnh, ống kính, thông số chụp, ngày chụp (EXIF) và sao, nhãn màu (XMP)"><input type="checkbox" id="exp-metadata" /> Ghi thông tin chụp, sao, nhãn</label>
       <div id="exp-hint" class="hint"></div>
       <div id="exp-progress" class="exp-progress hidden">
         <progress id="exp-bar" value="0" max="1"></progress>

@@ -100,7 +100,9 @@ impl Hsl {
 pub struct EditParams {
     /// Phơi sáng, đơn vị EV (-5..+5).
     pub exposure: f32,
-    /// Nhiệt độ màu tương đối so với "as shot" (-100..+100). Dương = ấm hơn.
+    /// Nhiệt độ màu: độ lệch mired so với nguồn sáng lúc chụp (`pipeline::TEMPERATURE_MIN..MAX`).
+    /// Dương = ấm hơn. Giao diện hiển thị dạng Kelvin tuyệt đối (`pipeline::temperature_to_kelvin`)
+    /// khi biết nhiệt độ lúc chụp.
     pub temperature: f32,
     /// Tint tương đối (-100..+100). Dương = hồng/magenta, âm = xanh lá.
     pub tint: f32,
@@ -119,6 +121,23 @@ pub struct EditParams {
     pub curve: ToneCurve,
     /// HSL theo 8 dải màu.
     pub hsl: Hsl,
+    /// Bão hoà chung (-100..+100; -100 = đen trắng).
+    pub saturation: f32,
+    /// Vibrance (-100..+100): tăng/giảm bão hoà, mạnh hơn ở màu nhạt, nhẹ ở tông da.
+    pub vibrance: f32,
+    /// Giữ sắc độ khi nén tông sigmoid (0..100). 0 = áp sigmoid từng kênh như trước (màu rất sáng
+    /// ngả về vàng/lơ), 100 = giữ nguyên sắc độ theo từng điểm ảnh. Sidecar cũ không có trường này
+    /// thì là 0 (ảnh đã chỉnh giữ nguyên); ảnh mới mặc định 100.
+    #[serde(default)]
+    pub hue_preserve: f32,
+    /// Làm nét (unsharp mask trên độ sáng, 0..150). Sidecar cũ: 0; ảnh mới: `SHARPEN_DEFAULT`.
+    #[serde(default)]
+    pub sharpen: f32,
+    /// Bán kính làm nét theo điểm ảnh gốc (0.5..3).
+    #[serde(default = "default_sharpen_radius")]
+    pub sharpen_radius: f32,
+    /// Che mép (0..100): chỉ làm nét ở vùng có cạnh, bỏ qua vùng phẳng (trời, da).
+    pub sharpen_masking: f32,
     /// Sửa lỗi ống kính bằng Lensfun (méo, TCA, tối góc).
     pub lens_correction: bool,
     /// Thành phần hiệu chỉnh ống kính được bật (khi `lens_correction`).
@@ -156,6 +175,12 @@ impl Default for EditParams {
             blacks: 0.0,
             curve: ToneCurve::default(),
             hsl: Hsl::default(),
+            saturation: 0.0,
+            vibrance: 0.0,
+            hue_preserve: 100.0,
+            sharpen: SHARPEN_DEFAULT,
+            sharpen_radius: default_sharpen_radius(),
+            sharpen_masking: 0.0,
             lens_correction: false,
             lens_distortion: true,
             lens_tca: true,
@@ -169,6 +194,13 @@ impl Default for EditParams {
             masks: Vec::new(),
         }
     }
+}
+
+/// Lượng làm nét mặc định cho ảnh mới (giống mặc định của các trình RAW khác).
+pub const SHARPEN_DEFAULT: f32 = 40.0;
+
+fn default_sharpen_radius() -> f32 {
+    1.0
 }
 
 /// Thuật toán demosaic, lưu trong sidecar dạng chuỗi ("rcd", "ahd", ...).
@@ -258,14 +290,16 @@ impl EditParams {
             }
         }
         s.exposure = c(s.exposure, -5.0, 5.0);
+        s.temperature = c(s.temperature, crate::pipeline::TEMPERATURE_MIN, crate::pipeline::TEMPERATURE_MAX);
         for v in [
-            &mut s.temperature,
             &mut s.tint,
             &mut s.contrast,
             &mut s.highlights,
             &mut s.shadows,
             &mut s.whites,
             &mut s.blacks,
+            &mut s.saturation,
+            &mut s.vibrance,
         ] {
             *v = c(*v, -100.0, 100.0);
         }
@@ -273,12 +307,33 @@ impl EditParams {
             *v = c(*v, -100.0, 100.0);
         }
         s.curve = s.curve.sanitized();
+        s.hue_preserve = c(s.hue_preserve, 0.0, 100.0);
+        s.sharpen = c(s.sharpen, 0.0, 150.0);
+        s.sharpen_radius = if s.sharpen_radius.is_finite() { s.sharpen_radius.clamp(0.5, 3.0) } else { 1.0 };
+        s.sharpen_masking = c(s.sharpen_masking, 0.0, 100.0);
         s.nr_luma = c(s.nr_luma, 0.0, 100.0);
         s.nr_chroma = c(s.nr_chroma, 0.0, 100.0);
         s.geometry = s.geometry.sanitized();
         s.masks.truncate(MAX_MASKS);
         s.masks = std::mem::take(&mut s.masks).into_iter().map(Mask::into_sanitized).collect();
         s
+    }
+
+    /// Chưa chỉnh gì: bằng mặc định của ảnh mới, hoặc bằng mặc định của sidecar cũ (các trường
+    /// thêm sau như khôi phục vùng cháy, làm nét, giữ sắc độ đọc ra giá trị "tắt").
+    pub fn is_unedited(&self) -> bool {
+        let d = EditParams::default();
+        // Mỗi trường mới có thể vắng mặt độc lập (sidecar của các phiên bản khác nhau).
+        // `highlight_reconstruction` chỉ có hai giá trị (tắt = sidecar cũ), nên không cần kiểm tra.
+        let legacy_or_default = (self.hue_preserve == 0.0 || self.hue_preserve == d.hue_preserve)
+            && (self.sharpen == 0.0 || self.sharpen == d.sharpen);
+        legacy_or_default
+            && EditParams {
+                highlight_reconstruction: d.highlight_reconstruction,
+                hue_preserve: d.hue_preserve,
+                sharpen: d.sharpen,
+                ..self.clone()
+            } == d
     }
 }
 

@@ -5,6 +5,9 @@
 //!       [--nr-luma 30] [--nr-chroma 25] [--angle 3] [--rot 1] [--flip]
 //!       [--crop x,y,w,h] [--demosaic rcd|ahd|dht|dcb|aahd] [--no-hl] [--crop100 ra_100.png] [--cpu]
 //!       [--tiff] [--space srgb|display_p3|adobe_rgb|pro_photo] [--long-edge 2048] [--quality 92]
+//!       [--kelvin 5500] [--vibrance N] [--saturation N] [--hue-preserve 0..100] [--sharpen 0..150]
+//!       [--sharpen-radius 0.5..3] [--sharpen-masking 0..100] [--out-sharpen low|standard|high]
+//!       [--no-metadata]
 use rawka_engine::{
     params::{CropRect, DemosaicMethod, EditParams},
     Engine,
@@ -23,6 +26,7 @@ fn main() {
     let mut use_gpu = true;
     let mut crop100: Option<String> = None;
     let mut opts = rawka_engine::export::ExportOptions::default();
+    let mut kelvin: Option<f64> = None;
     let rest: Vec<String> = args.collect();
     let mut i = 0;
     while i < rest.len() {
@@ -109,6 +113,40 @@ fn main() {
                 opts.quality = rest.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(92);
                 i += 1;
             }
+            "--kelvin" => {
+                kelvin = Some(num(i) as f64);
+                i += 1;
+            }
+            "--vibrance" => {
+                p.vibrance = num(i);
+                i += 1;
+            }
+            "--saturation" => {
+                p.saturation = num(i);
+                i += 1;
+            }
+            "--hue-preserve" => {
+                p.hue_preserve = num(i);
+                i += 1;
+            }
+            "--sharpen" => {
+                p.sharpen = num(i);
+                i += 1;
+            }
+            "--sharpen-radius" => {
+                p.sharpen_radius = num(i);
+                i += 1;
+            }
+            "--sharpen-masking" => {
+                p.sharpen_masking = num(i);
+                i += 1;
+            }
+            "--out-sharpen" => {
+                let name = rest.get(i + 1).cloned().unwrap_or_default();
+                opts.output_sharpen = serde_json::from_value(serde_json::Value::String(name)).expect("mức làm nét lạ");
+                i += 1;
+            }
+            "--no-metadata" => opts.metadata = false,
             "--cpu" => use_gpu = false,
             "--no-hl" => p.highlight_reconstruction = false,
             other => eprintln!("bỏ qua tham số lạ: {other}"),
@@ -127,6 +165,13 @@ fn main() {
         info.make, info.model, info.lens, info.width, info.height, info.decode_ms
     );
     println!("hồ sơ ống kính: {:?} ({:?})", info.lens_profile, info.lens_status);
+    println!("nhiệt độ lúc chụp: {:?} K", info.as_shot_kelvin);
+    if let Some(k) = kelvin {
+        match info.as_shot_kelvin {
+            Some(a) => p.temperature = rawka_engine::pipeline::kelvin_to_temperature(a, k),
+            None => eprintln!("không biết nhiệt độ lúc chụp: bỏ qua --kelvin"),
+        }
+    }
     let t = std::time::Instant::now();
     let frame = engine.render_preview(&p).expect("xem trước lỗi");
     println!("ảnh xem trước {}x{} trong {} ms", frame.width, frame.height, t.elapsed().as_millis());

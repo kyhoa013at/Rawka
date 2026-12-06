@@ -26,6 +26,10 @@ const DEFAULTS = Object.freeze({
   highlights: 0, shadows: 0, whites: 0, blacks: 0,
   curve: { rgb: identityCurve(), red: identityCurve(), green: identityCurve(), blue: identityCurve() },
   hsl: { hue: zeros8(), saturation: zeros8(), luminance: zeros8() },
+  // Bão hoà chung, vibrance, giữ sắc độ khi nén tông (sidecar cũ: 0 = như trước).
+  saturation: 0, vibrance: 0, hue_preserve: 100,
+  // Làm nét (khớp params::SHARPEN_DEFAULT).
+  sharpen: 40, sharpen_radius: 1, sharpen_masking: 0,
   lens_correction: false,
   // Cắt/xoay, ống kính, chi tiết (giảm nhiễu, demosaic).
   lens_distortion: true, lens_tca: true, lens_vignetting: true,
@@ -57,6 +61,8 @@ const GEOMETRY_DEFAULT = DEFAULTS.geometry;
 Object.assign(LABELS, {
   nr_luma: 'Giảm nhiễu', nr_chroma: 'Giảm nhiễu màu', demosaic: 'Demosaic',
   highlight_reconstruction: 'Khôi phục vùng cháy', profile: 'Hồ sơ màu',
+  saturation: 'Bão hoà', vibrance: 'Vibrance', hue_preserve: 'Giữ sắc độ',
+  sharpen: 'Độ nét', sharpen_radius: 'Bán kính làm nét', sharpen_masking: 'Che mép',
   lens_distortion: 'Méo hình', lens_tca: 'Quang sai màu', lens_vignetting: 'Tối góc',
 });
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -166,18 +172,21 @@ for (const el of document.querySelectorAll('.slider')) {
   const histLabel = el.dataset.history || LABELS[key] || el.dataset.label;
   const fmt = (v) => {
     const n = Number(v);
+    if (key === 'temperature' && asShotKelvin()) return `${Math.round(tempToKelvin(n) / 10) * 10} K`;
     const decimals = el.dataset.step.includes('.') ? el.dataset.step.split('.')[1].length : 0;
     const s = decimals ? n.toFixed(Math.max(decimals, key === 'exposure' ? 2 : 1)) : String(Math.round(n));
     return (n > 0 && Number(el.dataset.min) < 0 ? '+' : '') + s + unit;
   };
   sliders[key] = {
     set(v) { input.value = v; value.textContent = fmt(v); },
+    setRange(min, max) { input.min = min; input.max = max; this.min = min; this.max = max; },
     min: Number(el.dataset.min), max: Number(el.dataset.max), step: Number(el.dataset.step),
     commit() { commit(`${histLabel} ${fmt(getParam(key))}`); },
   };
   input.addEventListener('input', () => {
     setParam(key, Number(input.value));
     value.textContent = fmt(input.value);
+    if (key === 'temperature' || key === 'tint') syncWbPreset();
     requestRender();
   });
   input.addEventListener('change', () => sliders[key].commit());
@@ -190,7 +199,90 @@ for (const el of document.querySelectorAll('.slider')) {
   });
 }
 
+// ---------- Nhiệt độ màu tuyệt đối (Kelvin) ----------
+// Tham số `temperature` là độ lệch mired so với nguồn sáng lúc chụp (pipeline::kelvin_to_temperature).
+// Khi biết nhiệt độ lúc chụp, thanh trượt hiển thị Kelvin; kéo theo thang mired nên đều tay ở mọi K.
+const TEMP_MIN = -440, TEMP_MAX = 110; // pipeline::TEMPERATURE_MIN/MAX
+const KELVIN_MIN = 2000, KELVIN_MAX = 50000;
+const asShotKelvin = () => (state.info && state.info.as_shot_kelvin) || 0;
+const tempToKelvin = (t) => 1e6 / (1e6 / asShotKelvin() - t);
+const kelvinToTemp = (k) => 1e6 / asShotKelvin() - 1e6 / k;
+
+function syncTemperatureRange() {
+  const s = sliders.temperature;
+  if (asShotKelvin()) {
+    s.setRange(Math.ceil(Math.max(TEMP_MIN, kelvinToTemp(KELVIN_MIN))), Math.floor(Math.min(TEMP_MAX, kelvinToTemp(KELVIN_MAX))));
+  } else {
+    s.setRange(-100, 100);
+  }
+  // Preset theo Kelvin chỉ có nghĩa khi biết nhiệt độ lúc chụp.
+  for (const o of $('wb-preset').options) o.disabled = !asShotKelvin() && /^\d/.test(o.value);
+  syncWbPreset();
+}
+
+// Chọn trong danh sách cân bằng trắng mục khớp với nhiệt độ/tint hiện tại.
+function syncWbPreset() {
+  const t = state.params.temperature, tint = state.params.tint;
+  let v = 'custom';
+  if (t === 0 && tint === 0) v = 'as_shot';
+  else if (asShotKelvin() && tint === 0) {
+    const o = [...$('wb-preset').options].find((o) => /^\d/.test(o.value) && Math.abs(kelvinToTemp(parseInt(o.value, 10)) - t) < 0.05);
+    if (o) v = o.value;
+  }
+  $('wb-preset').value = v;
+}
+
+$('wb-preset').onchange = (e) => {
+  const v = e.target.value;
+  if (v === 'custom') { syncTemperatureRange(); return; }
+  const t = v === 'as_shot' ? 0 : kelvinToTemp(parseInt(v, 10));
+  state.params.temperature = Math.max(sliders.temperature.min, Math.min(sliders.temperature.max, t));
+  state.params.tint = 0;
+  sliders.temperature.set(state.params.temperature);
+  sliders.tint.set(0);
+  requestRender();
+  commit(`Cân bằng trắng: ${e.target.selectedOptions[0].textContent}`);
+};
+
+// Nhấp vào giá trị nhiệt độ để gõ Kelvin.
+(() => {
+  const el = document.querySelector('.slider[data-key="temperature"] .value');
+  el.title = 'Nhấp để nhập nhiệt độ (K)';
+  el.style.cursor = 'text';
+  el.addEventListener('click', () => {
+    if (!asShotKelvin() || el.querySelector('input')) return;
+    const inp = document.createElement('input');
+    Object.assign(inp, { type: 'number', min: KELVIN_MIN, max: KELVIN_MAX, step: 50, value: Math.round(tempToKelvin(state.params.temperature)) });
+    inp.style.width = '64px';
+    el.textContent = '';
+    el.appendChild(inp);
+    inp.focus();
+    inp.select();
+    let done = false;
+    const finish = (apply) => {
+      if (done) return;
+      done = true;
+      const k = Number(inp.value);
+      if (apply && k >= KELVIN_MIN && k <= KELVIN_MAX) {
+        const t = kelvinToTemp(k);
+        state.params.temperature = Math.max(sliders.temperature.min, Math.min(sliders.temperature.max, t));
+        requestRender();
+        sliders.temperature.commit();
+      }
+      sliders.temperature.set(state.params.temperature);
+      syncTemperatureRange();
+    };
+    inp.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') finish(true);
+      else if (e.key === 'Escape') finish(false);
+    });
+    inp.addEventListener('blur', () => finish(true));
+  });
+})();
+
 function syncControls() {
+  syncTemperatureRange();
   for (const k of Object.keys(sliders)) sliders[k].set(getParam(k) ?? 0);
   $('lens').checked = !!state.params.lens_correction;
   drawCurve();
@@ -1085,7 +1177,7 @@ function renderHistory() {
 // ghép các khoá của preset vào tham số hiện có, nên preset cũ vẫn dùng được khi có thêm tham số mới.
 const GROUPS = {
   wb: ['temperature', 'tint'],
-  detail: ['nr_luma', 'nr_chroma', 'demosaic', 'highlight_reconstruction'],
+  detail: ['nr_luma', 'nr_chroma', 'demosaic', 'highlight_reconstruction', 'sharpen', 'sharpen_radius', 'sharpen_masking'],
   lens: ['lens_correction', 'lens_distortion', 'lens_tca', 'lens_vignetting'],
   geometry: ['geometry'],
   // Mặt nạ gắn với từng ảnh: không lưu vào preset.

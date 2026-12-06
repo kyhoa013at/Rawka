@@ -37,20 +37,36 @@
 - Khôi phục vùng cháy khi giải mã (opposed inpainting), bật/tắt trong thẻ Chi tiết; ảnh chỉnh từ
   trước giữ nguyên chế độ cắt.
 
+## Đã có (v0.4)
+
+- Vibrance và bão hoà chung (trong Oklab; vibrance nhẹ tay với tông da), chạy trên GPU và CPU.
+- Sigmoid giữ sắc độ: nén tông từng kênh rồi dựng lại kênh giữa (cách của darktable), thanh
+  "Giữ sắc độ" 0–100%; ảnh mới mặc định 100%, ảnh chỉnh từ trước giữ 0% (như cũ).
+- Độ nét: unsharp mask trên độ sáng (lượng, bán kính, che mép), bán kính theo điểm ảnh gốc nên
+  xem 100% và file xuất khớp nhau; ảnh mới mặc định 40, ảnh chỉnh từ trước giữ 0.
+- Cân trắng theo Kelvin tuyệt đối: ước lượng nhiệt độ lúc chụp từ hệ số cân trắng + ma trận màu
+  của máy, thanh Nhiệt độ hiển thị K (kéo theo thang mired, nhấp vào số để gõ K), danh sách nguồn
+  sáng (ánh nắng, trời mây, bóng râm, sợi đốt, huỳnh quang, flash). Sidecar vẫn lưu độ lệch.
+- Xuất: EXIF (máy, ống kính, thông số, ngày chụp) + XMP (sao, nhãn) trong JPEG/TIFF, tắt được;
+  làm nét đầu ra (nhẹ/vừa/mạnh, dải chồng lấn nên không lộ đường nối); xuất hàng loạt hai ảnh
+  cùng lúc (giải mã ảnh này chồng lên xử lý ảnh kia, nhanh hơn ~25%).
+- Thư viện: ghi sao/nhãn (cờ loại = -1) ra file `.xmp` đi kèm cho phần mềm khác: sửa đúng hai
+  thuộc tính trong file có sẵn (Lightroom, darktable), hoặc tạo `ANH.xmp`; tắt được.
+
 ## Tiếp theo (gợi ý theo thứ tự)
 
 1. **Demosaic**: AMaZE (cần cài đặt riêng vì bản có sẵn là GPL-3); demosaic X-Trans riêng.
    Giảm nhiễu nâng cao (non-local means trên GPU), thẳng ảnh tự động bằng phát hiện đường.
 2. **Hồ sơ màu**: đường cong tông + BaselineExposureOffset của DCP (tuỳ chọn thay sigmoid); hồ sơ
-   nhúng trong file DNG; cân trắng tuyệt đối theo Kelvin thay vì tương đối.
+   nhúng trong file DNG; nhiệt độ lúc chụp theo ma trận kép của DCP (chính xác hơn ma trận LibRaw);
+   preset lưu cân trắng tuyệt đối (K) thay vì độ lệch.
 3. **Vùng cháy**: khôi phục cả chỗ ba kênh đều cháy (lan sắc độ/độ sáng từ viền vào, inpainting
    theo đoạn), thay vì chỉ dùng sắc độ trung bình.
-4. **Thêm công cụ**: vibrance/saturation, vùng sáng/tối cục bộ (local tone mapping), độ nét;
-   mặt nạ: chọn chủ thể/người (cần mô hình ONNX), dải màu, độ nét/khử mờ cục bộ.
-5. **Sigmoid giữ sắc độ** (hue-preserving) thay cho áp dụng từng kênh.
-6. **Hiển thị trực tiếp trên surface wgpu** (không đọc ngược RGBA về CPU); chạy cả vùng 100% trên GPU.
-7. **Thư viện ảnh**: bộ sưu tập ảo, từ khoá; ghi sao/nhãn ngược ra XMP cho phần mềm khác; theo dõi
-   thư mục (tự quét khi file đổi); dọn bộ đệm thumbnail cũ.
-8. **Xuất**: siêu dữ liệu EXIF/XMP trong file xuất; làm nét khi thu nhỏ; xuất song song nhiều ảnh.
-9. **Bộ nhớ**: lưu ảnh làm việc dạng f16 hoặc theo ô để xử lý ảnh 60–100 MP.
-10. **CI Windows** (vcpkg) và đóng gói ký số.
+4. **Thêm công cụ**: vùng sáng/tối cục bộ (local tone mapping), clarity/texture; mặt nạ: chọn chủ
+   thể/người (cần mô hình ONNX), dải màu, độ nét/khử mờ cục bộ.
+5. **Hiển thị trực tiếp trên surface wgpu** (không đọc ngược RGBA về CPU); chạy cả vùng 100% trên GPU.
+6. **Thư viện ảnh**: bộ sưu tập ảo, từ khoá; theo dõi thư mục (tự quét khi file đổi); dọn bộ đệm
+   thumbnail cũ.
+7. **Bộ nhớ**: lưu ảnh làm việc dạng f16 hoặc theo ô để xử lý ảnh 60–100 MP (khi đó xuất hàng loạt
+   có thể chạy nhiều ảnh hơn cùng lúc).
+8. **CI Windows** (vcpkg) và đóng gói ký số.
