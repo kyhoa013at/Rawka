@@ -82,7 +82,11 @@ pub mod ffi {
     pub struct rk_decode_options {
         pub half_size: i32,
         pub demosaic: i32,
+        pub highlights: i32,
     }
+
+    pub const RK_HIGHLIGHTS_CLIP: i32 = 0;
+    pub const RK_HIGHLIGHTS_RECONSTRUCT: i32 = 1;
 
     extern "C" {
         pub fn rk_version() -> *const c_char;
@@ -105,6 +109,7 @@ pub mod ffi {
             err: *mut c_char,
             err_len: usize,
         ) -> c_int;
+        pub fn rk_reconstruct_highlights(rgb: *mut f32, w: i32, h: i32, clip: *const f32) -> i64;
         pub fn rk_image_free(img: *mut rk_image);
         pub fn rk_image_width(img: *const rk_image) -> i32;
         pub fn rk_image_height(img: *const rk_image) -> i32;
@@ -156,6 +161,16 @@ pub mod ffi {
             err_len: usize,
         ) -> c_int;
         pub fn rk_srgb_icc(buf: *mut u8, cap: usize) -> usize;
+        pub fn rk_rec2020_to_output(
+            src: *const f32,
+            dst: *mut std::ffi::c_void,
+            pixel_count: usize,
+            space: i32,
+            bits: i32,
+            err: *mut c_char,
+            err_len: usize,
+        ) -> c_int;
+        pub fn rk_output_icc(space: i32, buf: *mut u8, cap: usize) -> usize;
         pub fn rk_read_thumbnail(
             path: *const c_char,
             min_edge: i32,
@@ -166,6 +181,7 @@ pub mod ffi {
             err_len: usize,
         ) -> c_int;
         pub fn rk_buffer_free(buf: *mut u8);
+        pub fn rk_read_info(path: *const c_char, info: *mut rk_thumb_info, err: *mut c_char, err_len: usize) -> c_int;
     }
 }
 
@@ -261,10 +277,25 @@ pub enum Demosaic {
     Aahd,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct DecodeOptions {
     pub half_size: bool,
     pub demosaic: Demosaic,
+    /// Dựng lại kênh bị cắt ở vùng cháy (giá trị có thể vượt 1.0). Tắt = cắt về trắng phẳng.
+    pub reconstruct_highlights: bool,
+}
+
+impl Default for DecodeOptions {
+    fn default() -> Self {
+        DecodeOptions { half_size: false, demosaic: Demosaic::default(), reconstruct_highlights: true }
+    }
+}
+
+/// Dựng lại kênh bị cắt ở vùng cháy, tại chỗ (xem rawka_core.h). `rgb`: camera RGB tuyến tính đã
+/// cân trắng, `clip[c]`: mức bão hoà của kênh c. Trả về số điểm cháy.
+pub fn reconstruct_highlights(rgb: &mut [f32], width: u32, height: u32, clip: [f32; 3]) -> u64 {
+    assert_eq!(rgb.len(), width as usize * height as usize * 3, "kích thước ảnh không khớp");
+    unsafe { ffi::rk_reconstruct_highlights(rgb.as_mut_ptr(), width as i32, height as i32, clip.as_ptr()) as u64 }
 }
 
 /// Ảnh tuyến tính Rec.2020, RGB float xen kẽ.
@@ -304,6 +335,7 @@ pub fn decode_file(path: &str, opts: DecodeOptions) -> Result<(LinearImage, Meta
             Demosaic::Dcb => ffi::RK_DEMOSAIC_DCB,
             Demosaic::Aahd => ffi::RK_DEMOSAIC_AAHD,
         },
+        highlights: if opts.reconstruct_highlights { ffi::RK_HIGHLIGHTS_RECONSTRUCT } else { ffi::RK_HIGHLIGHTS_CLIP },
     };
     // Lõi C++ ghi thẳng vào Vec do Rust cấp (không sao chép lại toàn ảnh).
     unsafe extern "C" fn alloc(ctx: *mut c_void, n: usize) -> *mut f32 {
@@ -473,12 +505,67 @@ pub fn rec2020_to_srgb8_into(src: &[f32], dst: &mut [u8]) -> Result<(), CoreErro
 
 /// Hồ sơ ICC sRGB để nhúng vào file xuất.
 pub fn srgb_icc() -> Vec<u8> {
-    let size = unsafe { ffi::rk_srgb_icc(std::ptr::null_mut(), 0) };
+    output_icc(OutputSpace::Srgb)
+}
+
+/// Không gian màu của file xuất.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutputSpace {
+    #[default]
+    Srgb,
+    DisplayP3,
+    AdobeRgb,
+    ProPhoto,
+}
+
+impl OutputSpace {
+    fn code(self) -> i32 {
+        match self {
+            OutputSpace::Srgb => 0,
+            OutputSpace::DisplayP3 => 1,
+            OutputSpace::AdobeRgb => 2,
+            OutputSpace::ProPhoto => 3,
+        }
+    }
+}
+
+/// Hồ sơ ICC của `space` để nhúng vào file xuất.
+pub fn output_icc(space: OutputSpace) -> Vec<u8> {
+    let size = unsafe { ffi::rk_output_icc(space.code(), std::ptr::null_mut(), 0) };
     let mut buf = vec![0u8; size];
     if size > 0 {
-        unsafe { ffi::rk_srgb_icc(buf.as_mut_ptr(), size) };
+        unsafe { ffi::rk_output_icc(space.code(), buf.as_mut_ptr(), size) };
     }
     buf
+}
+
+fn to_output(
+    src: &[f32],
+    dst: *mut std::ffi::c_void,
+    dst_len: usize,
+    space: OutputSpace,
+    bits: i32,
+) -> Result<(), CoreError> {
+    let n = src.len() / 3;
+    if dst_len != n * 3 {
+        return Err(CoreError { code: ffi::RK_ERR_ARG, message: "kích thước bộ đệm không khớp".into() });
+    }
+    let mut err = ErrBuf::new();
+    let rc = unsafe { ffi::rk_rec2020_to_output(src.as_ptr(), dst, n, space.code(), bits, err.ptr(), 512) };
+    if rc != ffi::RK_OK {
+        return Err(err.into_error(rc));
+    }
+    Ok(())
+}
+
+/// Rec.2020 tuyến tính (0..1) -> `space` 8-bit (cùng số điểm ảnh). An toàn khi gọi song song.
+pub fn rec2020_to_output8_into(src: &[f32], dst: &mut [u8], space: OutputSpace) -> Result<(), CoreError> {
+    to_output(src, dst.as_mut_ptr().cast(), dst.len(), space, 8)
+}
+
+/// Rec.2020 tuyến tính (0..1) -> `space` 16-bit (cùng số điểm ảnh). An toàn khi gọi song song.
+pub fn rec2020_to_output16_into(src: &[f32], dst: &mut [u16], space: OutputSpace) -> Result<(), CoreError> {
+    to_output(src, dst.as_mut_ptr().cast(), dst.len(), space, 16)
 }
 
 /// Thông tin đọc nhanh từ file RAW cho thư viện ảnh (không giải mã dữ liệu cảm biến).
@@ -510,6 +597,36 @@ pub enum EmbeddedPreview {
 }
 
 /// Đọc ảnh xem trước nhúng + metadata. `Ok((info, None))` nếu file không có ảnh nhúng.
+fn thumb_info(raw: &ffi::rk_thumb_info) -> ThumbInfo {
+    ThumbInfo {
+        make: cstr_field(&raw.make),
+        model: cstr_field(&raw.model),
+        lens: cstr_field(&raw.lens),
+        iso: raw.iso,
+        shutter_s: raw.shutter_s,
+        aperture: raw.aperture,
+        focal_mm: raw.focal_mm,
+        timestamp: raw.timestamp,
+        width: raw.width.max(0) as u32,
+        height: raw.height.max(0) as u32,
+        flip: raw.flip,
+    }
+}
+
+/// Chỉ đọc metadata của file RAW (nhanh: không giải mã, không lấy ảnh nhúng).
+pub fn read_info(path: &str) -> Result<ThumbInfo, CoreError> {
+    let cpath = CString::new(path)
+        .map_err(|_| CoreError { code: ffi::RK_ERR_ARG, message: "đường dẫn chứa NUL".into() })?;
+    // SAFETY: rk_thumb_info là POD, toàn 0 là hợp lệ.
+    let mut raw: ffi::rk_thumb_info = unsafe { std::mem::zeroed() };
+    let mut err = ErrBuf::new();
+    let rc = unsafe { ffi::rk_read_info(cpath.as_ptr(), &mut raw, err.ptr(), 512) };
+    if rc != ffi::RK_OK {
+        return Err(err.into_error(rc));
+    }
+    Ok(thumb_info(&raw))
+}
+
 pub fn read_thumbnail(path: &str, min_edge: u32) -> Result<(ThumbInfo, Option<EmbeddedPreview>), CoreError> {
     let cpath = CString::new(path)
         .map_err(|_| CoreError { code: ffi::RK_ERR_ARG, message: "đường dẫn chứa NUL".into() })?;
@@ -540,19 +657,7 @@ pub fn read_thumbnail(path: &str, min_edge: u32) -> Result<(ThumbInfo, Option<Em
     if rc != ffi::RK_OK && rc != ffi::RK_NO_THUMB {
         return Err(err.into_error(rc));
     }
-    let info = ThumbInfo {
-        make: cstr_field(&raw.make),
-        model: cstr_field(&raw.model),
-        lens: cstr_field(&raw.lens),
-        iso: raw.iso,
-        shutter_s: raw.shutter_s,
-        aperture: raw.aperture,
-        focal_mm: raw.focal_mm,
-        timestamp: raw.timestamp,
-        width: raw.width.max(0) as u32,
-        height: raw.height.max(0) as u32,
-        flip: raw.flip,
-    };
+    let info = thumb_info(&raw);
     let preview = match (rc, bytes) {
         (ffi::RK_OK, Some(b)) => match raw.format {
             ffi::RK_THUMB_JPEG => Some(EmbeddedPreview::Jpeg(b)),
@@ -601,5 +706,82 @@ mod tests {
     #[test]
     fn decode_missing_file_errors() {
         assert!(decode_file("/khong/ton/tai.cr2", DecodeOptions::default()).is_err());
+    }
+
+    /// Vùng sáng hình tròn: sáng nhất ở tâm, kênh lục (hệ số cân trắng nhỏ nhất) cháy ở 1.0 trước,
+    /// đỏ và lam còn nguyên (mức bão hoà 2.0).
+    fn bright_disk(w: u32, h: u32) -> (Vec<f32>, Vec<f32>) {
+        let (mut truth, mut img) = (Vec::new(), Vec::new());
+        for y in 0..h {
+            for x in 0..w {
+                let (dx, dy) = (x as f32 - w as f32 / 2.0, y as f32 - h as f32 / 2.0);
+                let l = 1.6 * (-(dx * dx + dy * dy) / 300.0).exp() + 0.05;
+                let px = [0.9 * l, 1.0 * l, 0.8 * l];
+                truth.extend_from_slice(&px);
+                img.extend_from_slice(&[px[0].min(2.0), px[1].min(1.0), px[2].min(2.0)]);
+            }
+        }
+        (truth, img)
+    }
+
+    #[test]
+    fn reconstruct_highlights_recovers_clipped_green() {
+        let (w, h) = (64, 64);
+        let (truth, mut img) = bright_disk(w, h);
+        let before = img.clone();
+        let n = reconstruct_highlights(&mut img, w, h, [2.0, 1.0, 2.0]);
+        assert!(n > 0);
+        let centre = ((h / 2 * w + w / 2) * 3) as usize;
+        // Tâm: lục thật 1.65, bị cắt còn 1.0; sau khôi phục phải vượt xa 1.0 và gần giá trị thật.
+        let g = img[centre + 1];
+        assert!(g > 1.4 && g < 1.9, "lục ở tâm = {g} (thật {})", truth[centre + 1]);
+        // Tỉ lệ màu ở tâm gần đúng (không còn ngả hồng/tím do thiếu lục).
+        let (r, b) = (img[centre], img[centre + 2]);
+        assert!((g / r - 1.0 / 0.9).abs() < 0.15, "lục/đỏ = {}", g / r);
+        assert!((g / b - 1.0 / 0.8).abs() < 0.2, "lục/lam = {}", g / b);
+        // Điểm không cháy giữ nguyên; điểm cháy không bao giờ giảm.
+        for (i, (a, o)) in img.iter().zip(&before).enumerate() {
+            assert!(a >= o, "điểm {i} giảm");
+            let px = i / 3 * 3;
+            if before[px + 1] < 0.98 && before[px] < 1.96 && before[px + 2] < 1.96 {
+                assert_eq!(a, o, "điểm không cháy {i} bị đổi");
+            }
+        }
+    }
+
+    #[test]
+    fn output_spaces() {
+        let spaces = [OutputSpace::Srgb, OutputSpace::DisplayP3, OutputSpace::AdobeRgb, OutputSpace::ProPhoto];
+        // Trắng -> trắng, đen -> đen ở mọi không gian, cả 8 và 16 bit.
+        let src = [1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let mut greens = Vec::new();
+        for sp in spaces {
+            let icc = output_icc(sp);
+            assert!(icc.len() > 128 && &icc[36..40] == b"acsp", "{sp:?}");
+            assert_eq!(output_icc(sp), icc, "ICC phải ổn định giữa các lần gọi");
+            let mut d8 = [0u8; 9];
+            rec2020_to_output8_into(&src, &mut d8, sp).unwrap();
+            let mut d16 = [0u16; 9];
+            rec2020_to_output16_into(&src, &mut d16, sp).unwrap();
+            assert!(d8[..3].iter().all(|v| *v >= 254) && d8[3..6].iter().all(|v| *v <= 1), "{sp:?} {d8:?}");
+            assert!(d16[..3].iter().all(|v| *v >= 65000) && d16[3..6].iter().all(|v| *v <= 300), "{sp:?} {d16:?}");
+            greens.push(d16[6..9].to_vec());
+        }
+        // Lục Rec.2020 nằm ngoài sRGB: không gian càng rộng thì lục càng ít bị "bão hoà" (R, B
+        // của nó càng nhỏ so với sRGB bị cắt), ProPhoto chứa gần trọn.
+        assert_eq!(rec2020_to_srgb8(&src).unwrap(), {
+            let mut d = vec![0u8; 9];
+            rec2020_to_output8_into(&src, &mut d, OutputSpace::Srgb).unwrap();
+            d
+        });
+        assert!(greens[1][1] > 60000 && greens[3][1] < greens[0][1], "{greens:?}");
+    }
+
+    #[test]
+    fn reconstruct_highlights_noop_without_clipping() {
+        let mut img: Vec<f32> = (0..16 * 16 * 3).map(|i| (i % 97) as f32 / 200.0).collect();
+        let before = img.clone();
+        assert_eq!(reconstruct_highlights(&mut img, 16, 16, [1.0, 1.0, 1.0]), 0);
+        assert_eq!(img, before);
     }
 }

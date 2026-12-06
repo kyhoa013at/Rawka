@@ -3,6 +3,9 @@
 
 const T = window.__TAURI__;
 const invoke = T ? T.core.invoke : null;
+// Hồ sơ màu DCP cho máy của ảnh đang mở: [{ name, path }] (xem refreshProfiles).
+const PROFILE_DIRS_KEY = 'rawka.profile.dirs';
+let profiles = [];
 
 const RAW_EXTS = ['cr2', 'cr3', 'crw', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'raf', 'orf', 'rw2', 'pef', 'dng',
   'srw', 'x3f', '3fr', 'iiq', 'mos', 'erf', 'kdc', 'mrw', 'rwl'];
@@ -27,7 +30,7 @@ const DEFAULTS = Object.freeze({
   // Cắt/xoay, ống kính, chi tiết (giảm nhiễu, demosaic).
   lens_distortion: true, lens_tca: true, lens_vignetting: true,
   geometry: { rotate90: 0, flip_h: false, angle: 0, crop: { x: 0, y: 0, w: 1, h: 1 } },
-  nr_luma: 0, nr_chroma: 25, demosaic: 'rcd',
+  nr_luma: 0, nr_chroma: 25, demosaic: 'rcd', highlight_reconstruction: true, profile: '',
   // Mặt nạ chỉnh cục bộ (xem masks.js).
   masks: [],
 });
@@ -53,6 +56,7 @@ function setParam(path, value) {
 const GEOMETRY_DEFAULT = DEFAULTS.geometry;
 Object.assign(LABELS, {
   nr_luma: 'Giảm nhiễu', nr_chroma: 'Giảm nhiễu màu', demosaic: 'Demosaic',
+  highlight_reconstruction: 'Khôi phục vùng cháy', profile: 'Hồ sơ màu',
   lens_distortion: 'Méo hình', lens_tca: 'Quang sai màu', lens_vignetting: 'Tối góc',
 });
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -641,10 +645,17 @@ function outputDims(params) {
 // Mặt nạ đang tô lớp phủ (masks.js nạp sau main.js).
 const maskOverlayIndex = () => (typeof maskOverlay === 'function' ? maskOverlay() : null);
 
+// Tuỳ chọn giải mã của ảnh đang mở: giữ nguyên khi xem "trước"/đặt lại, để khỏi giải mã lại.
+const decodeParams = () => ({
+  demosaic: state.params.demosaic,
+  highlight_reconstruction: !!state.params.highlight_reconstruction,
+  profile: state.params.profile || '',
+});
+
 // Tham số gửi đi kết xuất: "trước" giữ hình học để khung không nhảy; chế độ cắt hiện cả khung.
 function renderParams() {
   let p = state.showBefore
-    ? { ...DEFAULTS, geometry: state.params.geometry, demosaic: state.params.demosaic }
+    ? { ...DEFAULTS, geometry: state.params.geometry, ...decodeParams() }
     : state.params;
   if (state.cropMode) p = { ...p, geometry: { ...p.geometry, crop: { x: 0, y: 0, w: 1, h: 1 } } };
   return p;
@@ -1074,7 +1085,7 @@ function renderHistory() {
 // ghép các khoá của preset vào tham số hiện có, nên preset cũ vẫn dùng được khi có thêm tham số mới.
 const GROUPS = {
   wb: ['temperature', 'tint'],
-  detail: ['nr_luma', 'nr_chroma', 'demosaic'],
+  detail: ['nr_luma', 'nr_chroma', 'demosaic', 'highlight_reconstruction'],
   lens: ['lens_correction', 'lens_distortion', 'lens_tca', 'lens_vignetting'],
   geometry: ['geometry'],
   // Mặt nạ gắn với từng ảnh: không lưu vào preset.
@@ -1199,7 +1210,59 @@ function syncDetailControls() {
   $('lens-vignetting').checked = !!p.lens_vignetting;
   for (const id of ['lens-distortion', 'lens-tca', 'lens-vignetting']) $(id).disabled = !p.lens_correction || $('lens').disabled;
   $('demosaic').value = p.demosaic || 'rcd';
+  $('highlight-reconstruction').checked = !!p.highlight_reconstruction;
+  syncProfileSelect();
 }
+
+// ---------- Hồ sơ màu DCP ----------
+
+function syncProfileSelect() {
+  const sel = $('profile');
+  const cur = state.params.profile || '';
+  sel.innerHTML = '';
+  const add = (value, text) => { const o = document.createElement('option'); o.value = value; o.textContent = text; sel.appendChild(o); };
+  add('', 'Mặc định (LibRaw)');
+  for (const p of profiles) add(p.name, p.name);
+  if (cur && !profiles.some((p) => p.name === cur)) add(cur, `${cur} (không tìm thấy)`);
+  sel.value = cur;
+  sel.disabled = !state.info;
+  $('profile-hint').textContent = !state.info ? ''
+    : profiles.length ? `${profiles.length} hồ sơ cho máy này.`
+    : 'Không có hồ sơ DCP cho máy này.';
+}
+
+async function refreshProfiles() {
+  profiles = state.info ? await invoke('list_profiles').catch(() => []) : [];
+  syncProfileSelect();
+}
+
+async function applyProfileDirs() {
+  let extra = [];
+  try { extra = JSON.parse(localStorage.getItem(PROFILE_DIRS_KEY) || '[]'); } catch { /* bỏ qua */ }
+  return invoke('set_profile_dirs', { extra }).catch(() => []);
+}
+
+$('profile').onchange = async (e) => {
+  state.params.profile = e.target.value;
+  setBusy(true, 'Đang giải mã lại với hồ sơ màu mới…');
+  commit(`${LABELS.profile}: ${e.target.value || 'mặc định'}`);
+  await render();
+  setBusy(false);
+};
+
+$('profile-dirs').onclick = async () => {
+  const dir = await T.dialog.open({ directory: true, multiple: false, title: 'Thư mục chứa hồ sơ DCP' });
+  if (!dir) return;
+  let extra = [];
+  try { extra = JSON.parse(localStorage.getItem(PROFILE_DIRS_KEY) || '[]'); } catch { /* bỏ qua */ }
+  if (!extra.includes(dir)) extra.push(dir);
+  localStorage.setItem(PROFILE_DIRS_KEY, JSON.stringify(extra));
+  await applyProfileDirs();
+  await refreshProfiles();
+  $('status-render').textContent = profiles.length
+    ? `Tìm thấy ${profiles.length} hồ sơ cho máy này`
+    : 'Chưa thấy hồ sơ nào cho máy này trong thư mục đã thêm (tên file hoặc thư mục cần chứa tên máy)';
+};
 
 for (const [id, key] of [['lens-distortion', 'lens_distortion'], ['lens-tca', 'lens_tca'], ['lens-vignetting', 'lens_vignetting']]) {
   $(id).onchange = (e) => {
@@ -1209,6 +1272,14 @@ for (const [id, key] of [['lens-distortion', 'lens_distortion'], ['lens-tca', 'l
   };
 }
 
+$('highlight-reconstruction').onchange = async (e) => {
+  state.params.highlight_reconstruction = e.target.checked;
+  setBusy(true, 'Đang giải mã lại ảnh…');
+  commit(`${LABELS.highlight_reconstruction} ${e.target.checked ? 'bật' : 'tắt'}`);
+  await render();
+  setBusy(false);
+};
+
 $('demosaic').onchange = async (e) => {
   state.params.demosaic = e.target.value;
   setBusy(true, 'Đang giải mã lại với thuật toán demosaic mới…');
@@ -1217,12 +1288,18 @@ $('demosaic').onchange = async (e) => {
   setBusy(false);
 };
 
+// Lưu thumbnail áp chỉnh sửa của ảnh đang mở (từ ảnh xem trước) cho Thư viện.
+async function storeEditedThumb() {
+  if (!state.info) return;
+  await invoke('library_store_edited_thumb', { params: state.params }).catch((e) => console.warn('thumbnail đã chỉnh', e));
+}
+
 // ---------- Mở / xuất ----------
 async function openPath(path) {
   if (!path) return;
   if (window.Library) window.Library.setActive(false);
-  // Ghi nốt sidecar của ảnh trước khi chuyển ảnh.
-  if (state.info) await saveNow();
+  // Ghi nốt sidecar (và thumbnail đã chỉnh) của ảnh trước khi chuyển ảnh.
+  if (state.info) { await saveNow(); await storeEditedThumb(); }
   setBusy(true, 'Đang giải mã RAW…');
   try {
     const info = await invoke('open_raw', { path });
@@ -1245,6 +1322,7 @@ async function openPath(path) {
     renderMeta(info);
     renderFilm();
     updateLensStatus();
+    refreshProfiles();
     $('empty').classList.add('hidden');
     view.needsFit = true;
     view.outW = 0;
@@ -1272,7 +1350,7 @@ function exitCropUi() {
 function showEmpty() {
   exitCropUi();
   state.info = null;
-  state.params = { ...clone(DEFAULTS), demosaic: state.params.demosaic };
+  state.params = { ...clone(DEFAULTS), ...decodeParams() };
   state.history = [];
   state.histIndex = 0;
   hideDetail();
@@ -1283,6 +1361,7 @@ function showEmpty() {
   $('btn-export').disabled = true;
   $('btn-preset-save').disabled = true;
   $('meta').innerHTML = '<dt>Chưa mở ảnh</dt><dd></dd>';
+  profiles = [];
   syncControls();
   renderHistory();
   renderFilm();
@@ -1297,20 +1376,10 @@ async function pickAndOpen() {
   if (path) openPath(path);
 }
 
-async function exportJpeg() {
-  if (!state.info) return;
-  const base = state.info.path.replace(/\.[^./\\]+$/, '');
-  const out = await T.dialog.save({ defaultPath: `${base}.jpg`, filters: [{ name: 'JPEG', extensions: ['jpg', 'jpeg'] }] });
-  if (!out) return;
-  setBusy(true, 'Đang xuất JPEG độ phân giải đầy đủ…');
-  try {
-    const ms = await invoke('export_jpeg', { params: state.params, outPath: out, quality: 92 });
-    $('status-render').textContent = `Đã xuất ${out} (${(ms / 1000).toFixed(1)} s)`;
-  } catch (e) {
-    showError('Xuất thất bại', e);
-  } finally {
-    setBusy(false);
-  }
+// Xuất: hộp thoại trong export.js (nạp sau main.js). Ở Thư viện thì xuất các ảnh đã chọn.
+function openExport() {
+  if (window.Library && Library.isActive()) Exporter.openBatch(Library.selection());
+  else Exporter.openSingle();
 }
 
 // ---------- Hiển thị phụ ----------
@@ -1373,9 +1442,9 @@ function showError(title, e) {
 // ---------- Sự kiện ----------
 $('btn-open').onclick = pickAndOpen;
 $('btn-open-2').onclick = pickAndOpen;
-$('btn-export').onclick = exportJpeg;
+$('btn-export').onclick = () => Exporter.openSingle();
 $('btn-reset').onclick = () => {
-  state.params = { ...clone(DEFAULTS), demosaic: state.params.demosaic };
+  state.params = { ...clone(DEFAULTS), ...decodeParams() };
   syncControls();
   requestRender();
   commit('Đặt lại tất cả');
@@ -1420,7 +1489,7 @@ window.addEventListener('keydown', (e) => {
     if (e.key === ']') { e.preventDefault(); rotate90(1); }
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); pickAndOpen(); }
-  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); exportJpeg(); }
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); openExport(); }
 });
 window.addEventListener('keyup', (e) => { if (e.key === '\\') before(false); });
 
@@ -1440,6 +1509,7 @@ async function init() {
     showError('Không lấy được thông tin', e);
   }
   loadPresets();
+  await applyProfileDirs();
   // Đóng cửa sổ khi còn thay đổi chưa ghi: ghi ngay.
   window.addEventListener('beforeunload', () => { if (state.info) saveNow(); });
   T.event.listen('tauri://drag-enter', () => viewer.classList.add('drop'));

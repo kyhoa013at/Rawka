@@ -23,7 +23,7 @@ window.Library = (() => {
     view: [],              // ảnh sau lọc + sắp xếp
     selected: new Set(),
     focus: null,           // đường dẫn ảnh đang chọn chính (neo cho Shift)
-    filter: { minRating: 0, labels: new Set(), edited: 'all', text: '' },
+    filter: { minRating: 0, labels: new Set(), edited: 'all', flag: 'all', text: '' },
     sort: 'name',
     thumbs: new Map(),     // path -> { url, info } | { error }
     pending: new Map(),    // path -> Promise
@@ -31,7 +31,10 @@ window.Library = (() => {
     running: 0,
     cells: new Map(),      // path -> phần tử ô lưới
     scanToken: 0,
+    roots: [],             // thư mục gốc của catalog
   };
+  // Xem catalog: lib.folder là thư mục ảo { path: 'catalog:<gốc>|catalog:*', catalog: true, root }.
+  const CATALOG = 'catalog:';
 
   const grid = $('lib-grid');
   const isRaw = (p) => RAW_EXTS.includes((p.split('.').pop() || '').toLowerCase());
@@ -120,6 +123,7 @@ window.Library = (() => {
   // ---------- Thư mục ----------
   async function openFolder(path, selectPath = null) {
     if (!path) return;
+    if (path.startsWith(CATALOG)) return openCatalog(path.slice(CATALOG.length) === '*' ? null : path.slice(CATALOG.length), selectPath);
     const token = ++lib.scanToken;
     $('lib-path').textContent = baseName(path) || path;
     $('lib-path').title = path;
@@ -131,6 +135,31 @@ window.Library = (() => {
       return;
     }
     if (token !== lib.scanToken) return;
+    showListing(listing, selectPath);
+  }
+
+  // Ảnh trong catalog (`root` = null: mọi thư mục gốc).
+  async function openCatalog(root, selectPath = null) {
+    const token = ++lib.scanToken;
+    const title = root ? `Catalog · ${baseName(root)}` : 'Catalog · tất cả ảnh';
+    $('lib-path').textContent = title;
+    $('lib-path').title = root || 'Mọi thư mục trong catalog';
+    let photos;
+    try {
+      photos = await invoke('catalog_photos', { root });
+    } catch (e) {
+      showError('Không đọc được catalog', e);
+      return;
+    }
+    if (token !== lib.scanToken) return;
+    showListing({ path: CATALOG + (root || '*'), parent: null, folders: [], photos, catalog: true, root }, selectPath);
+  }
+
+  function reload(selectPath = null) {
+    if (lib.folder) openFolder(lib.folder.path, selectPath);
+  }
+
+  function showListing(listing, selectPath) {
     const same = lib.folder && lib.folder.path === listing.path;
     if (!same) {
       clearThumbs();
@@ -144,8 +173,9 @@ window.Library = (() => {
     if (lib.focus && !keep.has(lib.focus)) lib.focus = null;
     if (selectPath && keep.has(selectPath)) { lib.selected = new Set([selectPath]); lib.focus = selectPath; }
     localStorage.setItem(LAST_KEY, listing.path);
-    addRecent(listing.path);
+    if (!listing.catalog) addRecent(listing.path);
     renderFolders();
+    renderRoots();
     refreshView();
     if (lib.focus) scrollToFocus();
   }
@@ -159,7 +189,7 @@ window.Library = (() => {
     if (!f.folders.length) {
       const li = document.createElement('li');
       li.className = 'none';
-      li.textContent = 'Không có thư mục con';
+      li.textContent = f.catalog ? 'Ảnh từ nhiều thư mục' : 'Không có thư mục con';
       ul.appendChild(li);
     }
     for (const d of f.folders) {
@@ -170,6 +200,78 @@ window.Library = (() => {
       li.title = d.path;
       li.onclick = () => openFolder(d.path);
       ul.appendChild(li);
+    }
+  }
+
+  // ---------- Catalog ----------
+  async function loadRoots() {
+    lib.roots = await invoke('catalog_roots').catch(() => []);
+    renderRoots();
+  }
+
+  function renderRoots() {
+    const ul = $('cat-roots');
+    ul.innerHTML = '';
+    const cur = lib.folder && lib.folder.catalog ? (lib.folder.root || '*') : null;
+    const total = lib.roots.reduce((a, r) => a + r.photo_count, 0);
+    const item = (name, n, title, key, onclick, onremove) => {
+      const li = document.createElement('li');
+      li.innerHTML = '<span class="name"></span><span class="n"></span>';
+      li.querySelector('.name').textContent = name;
+      li.querySelector('.n').textContent = n || '';
+      li.title = title;
+      if (cur === key) li.classList.add('current');
+      li.onclick = onclick;
+      if (onremove) {
+        const x = document.createElement('button');
+        x.className = 'x';
+        x.textContent = '✕';
+        x.title = 'Bỏ khỏi catalog (không xoá file)';
+        x.onclick = (e) => { e.stopPropagation(); onremove(); };
+        li.appendChild(x);
+      }
+      ul.appendChild(li);
+    };
+    if (lib.roots.length) item('Tất cả ảnh', total, 'Ảnh trong mọi thư mục của catalog', '*', () => openCatalog(null));
+    for (const r of lib.roots) {
+      item(baseName(r.path) || r.path, r.photo_count, r.path, r.path, () => openCatalog(r.path), async () => {
+        await invoke('catalog_remove', { root: r.path }).catch((e) => showError('Không bỏ được', e));
+        await loadRoots();
+        if (lib.folder && lib.folder.catalog) openCatalog(lib.folder.root === r.path ? null : lib.folder.root);
+      });
+    }
+    $('cat-status').textContent = lib.roots.length ? '' : 'Chưa có thư mục nào.';
+    $('cat-add').disabled = !lib.folder || !!lib.folder.catalog;
+    $('cat-sync').disabled = !lib.roots.length;
+  }
+
+  async function addToCatalog() {
+    if (!lib.folder || lib.folder.catalog) return;
+    const path = lib.folder.path;
+    $('cat-status').textContent = 'Đang lập chỉ mục…';
+    try {
+      const [root, st] = await invoke('catalog_add', { path });
+      await loadRoots();
+      $('status-render').textContent = `Catalog: ${st.total} ảnh trong ${root} (${(st.ms / 1000).toFixed(1)} s)`;
+    } catch (e) {
+      showError('Không thêm được vào catalog', e);
+      renderRoots();
+    }
+  }
+
+  async function syncCatalog(quiet = false) {
+    if (!lib.roots.length) return;
+    if (!quiet) $('cat-status').textContent = 'Đang quét…';
+    try {
+      const st = await invoke('catalog_sync', { root: null });
+      await loadRoots();
+      if (!quiet || st.updated || st.removed) {
+        $('status-render').textContent = `Catalog: ${st.total} ảnh, cập nhật ${st.updated}, bỏ ${st.removed} (${(st.ms / 1000).toFixed(1)} s)`;
+      }
+      if ((st.updated || st.removed) && lib.folder && lib.folder.catalog) reload(lib.focus);
+    } catch (e) {
+      showError('Quét catalog lỗi', e);
+      renderRoots();
     }
   }
 
@@ -203,8 +305,25 @@ window.Library = (() => {
 
   // ---------- Lọc, sắp xếp, lưới ----------
   function captureTime(p) {
+    if (p.taken_at) return p.taken_at;
     const t = lib.thumbs.get(p.path);
     return (t && t.info && t.info.timestamp) || p.modified;
+  }
+
+  function flagOk(p, f) {
+    switch (f) {
+      case 'pick': return p.flag === 'pick';
+      case 'reject': return p.flag === 'reject';
+      case 'none': return !p.flag;
+      case 'no-reject': return p.flag !== 'reject';
+      default: return true;
+    }
+  }
+
+  // Tìm theo tên file; ảnh trong catalog tìm cả theo máy, ống kính, thư mục.
+  function textOk(p, text) {
+    if (!text) return true;
+    return [p.file_name, p.camera, p.lens, p.folder].some((s) => s && s.toLowerCase().includes(text));
   }
 
   function computeView() {
@@ -214,7 +333,8 @@ window.Library = (() => {
       p.rating >= f.minRating &&
       (!f.labels.size || f.labels.has(p.label || 'none')) &&
       (f.edited === 'all' || (f.edited === 'edited') === p.edited) &&
-      (!text || p.file_name.toLowerCase().includes(text)));
+      flagOk(p, f.flag) &&
+      textOk(p, text));
     const byName = (a, b) => a.file_name.localeCompare(b.file_name, undefined, { numeric: true, sensitivity: 'base' });
     if (lib.sort === 'date') v.sort((a, b) => captureTime(a) - captureTime(b) || byName(a, b));
     else if (lib.sort === 'rating') v.sort((a, b) => b.rating - a.rating || byName(a, b));
@@ -251,7 +371,7 @@ window.Library = (() => {
     $('lib-empty').classList.toggle('hidden', !!(lib.folder && lib.view.length));
     $('lib-empty').querySelector('p').textContent = !lib.folder
       ? 'Chọn một thư mục chứa ảnh RAW để xem dạng lưới.'
-      : total ? 'Không có ảnh nào khớp bộ lọc.' : 'Thư mục này không có ảnh RAW.';
+      : total ? 'Không có ảnh nào khớp bộ lọc.' : lib.folder.catalog ? 'Catalog chưa có ảnh nào.' : 'Thư mục này không có ảnh RAW.';
     $('lib-pick-2').classList.toggle('hidden', !!lib.folder);
     renderInfo();
     if (state.info) renderFilm();
@@ -266,9 +386,9 @@ window.Library = (() => {
     d.className = 'lib-cell loading';
     d.dataset.path = p.path;
     d.innerHTML = '<div class="img"><img alt="" draggable="false" /></div>' +
-      '<div class="cap"><span class="label-dot"></span><span class="name"></span><span class="stars"></span><span class="edited" title="Đã chỉnh sửa">✎</span></div>';
+      '<div class="cap"><span class="label-dot"></span><span class="flag"></span><span class="name"></span><span class="stars"></span><span class="edited" title="Đã chỉnh sửa">✎</span></div>';
     d.querySelector('.name').textContent = p.file_name;
-    d.title = p.file_name;
+    d.title = p.folder ? `${p.file_name}\n${p.folder}` : p.file_name;
     lib.cells.set(p.path, d);
     updateCell(p);
     const t = lib.thumbs.get(p.path);
@@ -282,6 +402,9 @@ window.Library = (() => {
     d.classList.toggle('selected', lib.selected.has(p.path));
     d.classList.toggle('focus', lib.focus === p.path);
     d.classList.toggle('is-edited', p.edited);
+    d.classList.toggle('is-pick', p.flag === 'pick');
+    d.classList.toggle('is-reject', p.flag === 'reject');
+    d.querySelector('.flag').textContent = p.flag === 'pick' ? '⚑' : p.flag === 'reject' ? '✕' : '';
     d.querySelector('.stars').textContent = starsHtml(p.rating);
     const lc = LABEL_COLORS.find((l) => l.id === p.label);
     d.style.setProperty('--label', lc ? lc.color : 'transparent');
@@ -356,29 +479,39 @@ window.Library = (() => {
     return lib.focus ? [lib.focus] : [];
   }
 
-  async function setMeta(paths, { rating, label }) {
+  async function setMeta(paths, { rating, label, flag }) {
     if (!paths.length) return;
     const args = { paths };
     if (rating !== undefined) args.rating = rating;
     if (label !== undefined) args.label = label || '';
+    if (flag !== undefined) args.flag = flag || '';
     // Cập nhật giao diện trước, ghi sidecar sau; ghi lỗi thì đọc lại thư mục.
     for (const p of paths) {
       const ph = byPath(p);
       if (!ph) continue;
       if (rating !== undefined) ph.rating = rating;
       if (label !== undefined) ph.label = label || null;
+      if (flag !== undefined) ph.flag = flag || null;
     }
     refreshView();
     try {
       const failed = await invoke('library_set_meta', args);
       if (failed.length) {
         showError(`Không ghi được ${failed.length} file`, failed.map(([p, e]) => `${baseName(p)}: ${e}`).join('; '));
-        if (lib.folder) openFolder(lib.folder.path);
+        reload();
       }
     } catch (e) {
       showError('Không ghi được sao/nhãn', e);
-      if (lib.folder) openFolder(lib.folder.path);
+      reload();
     }
+  }
+
+  function setFlag(flag) {
+    const paths = targets();
+    if (!paths.length) return;
+    // Nhấn lại cờ đang có (cả vùng chọn) thì bỏ cờ.
+    const all = flag && paths.every((p) => (byPath(p) || {}).flag === flag);
+    setMeta(paths, { flag: all ? null : flag });
   }
 
   function toggleLabel(id) {
@@ -454,6 +587,12 @@ window.Library = (() => {
     if (t && t.url) { img.src = t.url; img.classList.remove('hidden'); } else { img.removeAttribute('src'); img.classList.add('hidden'); }
     if (ph && !t) loadThumb(ph.path, true);
     $('lib-open').disabled = !ph;
+    $('lib-flag-pick').disabled = !ph;
+    $('lib-flag-reject').disabled = !ph;
+    $('lib-flag-pick').classList.toggle('on', !!ph && ph.flag === 'pick');
+    $('lib-flag-reject').classList.toggle('on', !!ph && ph.flag === 'reject');
+    $('lib-export').disabled = !targets().length;
+    $('lib-export').textContent = lib.selected.size > 1 ? `Xuất ${lib.selected.size} ảnh…` : 'Xuất ảnh đã chọn…';
     [...$('lib-rate-stars').children].forEach((b, i) => {
       b.classList.toggle('on', !!ph && i < ph.rating);
       b.disabled = !ph;
@@ -503,8 +642,10 @@ window.Library = (() => {
     // Ghi nốt sidecar của ảnh đang chỉnh rồi đọc lại thư mục: huy hiệu "đã chỉnh" và
     // thumbnail (xoay/cắt) cập nhật theo.
     const cur = state.info && state.info.path;
-    if (cur) { await saveNow(); dropThumb(cur); }
-    if (lib.folder && (!cur || dirName(cur) === lib.folder.path)) {
+    if (cur) { await saveNow(); await storeEditedThumb(); dropThumb(cur); }
+    // Lần đầu vào Thư viện: quét lại catalog ở nền (chỉ đọc file đã đổi).
+    if (!catalogSynced) { catalogSynced = true; loadRoots().then(() => syncCatalog(true)); }
+    if (lib.folder && (!cur || lib.folder.catalog || dirName(cur) === lib.folder.path)) {
       openFolder(lib.folder.path, cur);
     } else if (cur) {
       openFolder(dirName(cur), cur);
@@ -564,8 +705,21 @@ window.Library = (() => {
   $('lib-pick').onclick = pickFolder;
   $('lib-pick-2').onclick = pickFolder;
   $('lib-up').onclick = () => lib.folder && lib.folder.parent && openFolder(lib.folder.parent);
+  let catalogSynced = false;
   $('lib-open').onclick = () => openInEditor(lib.focus);
   $('lib-f-edited').onchange = (e) => { lib.filter.edited = e.target.value; refreshView(); };
+  $('lib-f-flag').onchange = (e) => { lib.filter.flag = e.target.value; refreshView(); };
+  $('lib-flag-pick').onclick = () => setFlag('pick');
+  $('lib-flag-reject').onclick = () => setFlag('reject');
+  $('cat-add').onclick = addToCatalog;
+  $('cat-sync').onclick = () => syncCatalog(false);
+  // Thumbnail áp chỉnh sửa dựng ở nền xong: tải lại ô đó.
+  if (T) T.event.listen('thumb-updated', (ev) => {
+    const path = ev.payload;
+    if (!lib.thumbs.has(path)) return;
+    dropThumb(path);
+    if (lib.cells.has(path) || path === lib.focus) loadThumb(path, true);
+  });
   $('lib-f-text').oninput = (e) => { lib.filter.text = e.target.value; refreshView(); };
   $('lib-sort').onchange = (e) => { lib.sort = e.target.value; refreshView(); };
   $('lib-size').oninput = (e) => { grid.style.setProperty('--cell', `${e.target.value}px`); localStorage.setItem('rawka.library.size', e.target.value); };
@@ -593,6 +747,9 @@ window.Library = (() => {
     if ((e.ctrlKey || e.metaKey) && k === 'o') { e.preventDefault(); pickFolder(); return; }
     if (!plain && !e.shiftKey) return;
     if (/^[0-5]$/.test(e.key) && plain) { e.preventDefault(); setMeta(targets(), { rating: Number(e.key) }); return; }
+    if (plain && k === 'p') { e.preventDefault(); setFlag('pick'); return; }
+    if (plain && k === 'x') { e.preventDefault(); setFlag('reject'); return; }
+    if (plain && k === 'u') { e.preventDefault(); setMeta(targets(), { flag: null }); return; }
     const lc = LABEL_COLORS.find((l) => l.key === e.key);
     if (lc && plain) { e.preventDefault(); toggleLabel(lc.id); return; }
     switch (e.key) {
@@ -612,7 +769,10 @@ window.Library = (() => {
   buildRateControls();
   renderFilterBar();
   renderRecent();
+  loadRoots();
   renderAfterView();
 
-  return { setActive, openFolder, renderFilmInto, handleDrop, isActive: () => lib.active };
+  $('lib-export').onclick = () => Exporter.openBatch(targets());
+
+  return { setActive, openFolder, renderFilmInto, handleDrop, isActive: () => lib.active, selection: targets };
 })();

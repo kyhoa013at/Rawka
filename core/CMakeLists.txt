@@ -48,6 +48,7 @@ endif()
 
 set(RAWKA_SOURCES
   src/decode.cpp
+  src/highlights.cpp
   src/demosaic_rcd.cpp
   src/color.cpp
   src/lens.cpp

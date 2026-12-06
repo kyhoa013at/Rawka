@@ -11,8 +11,10 @@ trong file sidecar `<tên ảnh>.rawka.json` đặt cạnh file RAW.
 > có cảnh báo cắt, hiệu chỉnh ống kính (Lensfun, bật/tắt từng phần), cắt/xoay/lật/thẳng ảnh,
 > giảm nhiễu độ sáng/màu, mặt nạ chỉnh cục bộ (cọ, gradient thẳng/tròn, chọn bầu trời tự động),
 > xem trước thời gian thực trên GPU, xem 100% từ ảnh gốc, lịch sử lưu trong
-> sidecar, preset áp cho nhiều ảnh, xuất JPEG sRGB độ phân giải đầy đủ, thư viện ảnh (duyệt thư mục,
-> lưới thumbnail từ ảnh JPEG nhúng, sao, nhãn màu, lọc; phím G/D chuyển Thư viện/Chỉnh sửa). Xem [docs/ROADMAP.md](docs/ROADMAP.md).
+> sidecar, preset áp cho nhiều ảnh, khôi phục vùng cháy, hồ sơ màu DCP, xuất JPEG / TIFF 16-bit
+> (sRGB, Display P3, Adobe RGB, ProPhoto; thu nhỏ; hàng loạt), thư viện ảnh (duyệt thư mục, catalog
+> SQLite tìm trên nhiều thư mục, thumbnail áp chỉnh sửa, sao, nhãn màu, cờ chọn/loại, đọc sao từ XMP
+> và máy ảnh, lọc; phím G/D chuyển Thư viện/Chỉnh sửa). Xem [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Kiến trúc
 
@@ -59,9 +61,15 @@ cắt màu bão hoà):
    16-bit. Demosaic mặc định là **RCD** (Ratio Corrected Demosaicing) do Rawka tự cài đặt
    (`core/src/demosaic_rcd.cpp`, đa luồng theo ô, gắn vào LibRaw qua callback `interpolate_bayer`);
    có thể chọn AHD, DCB, DHT, AAHD của LibRaw. X-Trans dùng Markesteijn 3 lượt.
+   **Khôi phục vùng cháy** (`core/src/highlights.cpp`, mặc định bật với ảnh mới): giữ dữ liệu trên
+   mức bão hoà của kênh cháy sớm nhất và dựng lại kênh bị cắt từ hai kênh còn lại cộng sắc độ đo ở
+   viền vùng cháy ("opposed inpainting"); kéo thanh Trắng âm để đưa vùng đó về lại.
 2. **Ma trận màu** (C++, float): camera RGB → sRGB tuyến tính (ma trận của LibRaw, từ
-   ColorMatrix của DNG/Adobe) → Rec.2020. Đây là chỗ sẽ cắm hồ sơ **DNG/DCP** (ForwardMatrix,
-   HueSatMap, LookTable).
+   ColorMatrix của DNG/Adobe) → Rec.2020. Tuỳ chọn **hồ sơ DCP** (`dcp.rs`): đọc ColorMatrix /
+   ForwardMatrix 1–2, tìm điểm trắng từ cân trắng máy rồi nội suy theo nhiệt độ màu, áp
+   HueSatMap và LookTable trong ProPhoto tuyến tính (HSV) như DNG SDK. Hồ sơ được tìm trong thư
+   mục của ứng dụng, chỗ Adobe cài hồ sơ, `/usr/share/rawtherapee/dcpprofiles` và thư mục người
+   dùng thêm (tên file hoặc thư mục cần chứa tên máy). Chưa áp đường cong tông của hồ sơ.
 3. **Giảm nhiễu** (tuỳ chọn, `denoise.rs`): wavelet à trous 5 mức trên miền ổn định phương sai,
    tách độ sáng/màu, ngưỡng theo nhiễu ước lượng (MAD) của ảnh.
 4. **Hiệu chỉnh ống kính** (Lensfun, tuỳ chọn): tối góc, quang sai màu ngang, méo hình; tính
@@ -77,7 +85,10 @@ cắt màu bão hoà):
      (đường cong tham số, ép đơn điệu) rồi đường cong RGB và R/G/B (spline Fritsch–Carlson);
    - **HSL** 8 dải trong Oklab: xoay sắc, bão hoà, độ sáng; màu gần xám không bị ảnh hưởng.
 7. **Đầu ra**: xem trước = ma trận Rec.2020→sRGB + OETF sRGB trên GPU; xuất file = LittleCMS
-   (Rec.2020 tuyến tính → sRGB 8-bit), JPEG có nhúng ICC sRGB.
+   (Rec.2020 tuyến tính → sRGB / Display P3 / Adobe RGB / ProPhoto, 8 hoặc 16 bit, có nhúng ICC),
+   JPEG 4:4:4 hoặc TIFF 16-bit (Deflate + predictor, ghi theo dải), tuỳ chọn thu nhỏ theo cạnh dài
+   (lọc hộp ảnh tuyến tính rồi kết xuất ở tỉ lệ đích). Xuất hàng loạt các ảnh chọn trong Thư viện,
+   mỗi ảnh theo sidecar của nó (`export::export_file`).
 
 Bước 3–5 đi qua một hàm chung `render::render_linear(mức nguồn, vùng đầu ra)`: ảnh xem trước
 (cạnh dài ≤ 2048 px, nguồn là ảnh thu nhỏ), vùng xem 100% (nguồn là ảnh gốc) và file xuất

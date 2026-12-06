@@ -16,7 +16,7 @@
     </nav>
     <div class="actions">
       <button id="btn-open" class="primary">Mở ảnh…</button>
-      <button id="btn-export" disabled>Xuất JPEG…</button>
+      <button id="btn-export" disabled title="Xuất ảnh đang chỉnh (Ctrl+Shift+E)">Xuất…</button>
     </div>
   </header>
 
@@ -91,6 +91,12 @@
       </section>
       <section class="card">
         <h3>Cơ bản <button id="btn-reset" class="link">Đặt lại</button></h3>
+        <label class="field">Hồ sơ màu
+          <select id="profile" title="Hồ sơ màu DCP của máy ảnh (đổi sẽ giải mã lại ảnh)">
+            <option value="">Mặc định (LibRaw)</option>
+          </select>
+        </label>
+        <div class="hint"><span id="profile-hint"></span> <button id="profile-dirs" class="link" title="Thêm thư mục chứa file .dcp (tìm cả thư mục con)">Thư mục hồ sơ…</button></div>
         <div class="group-label">Cân bằng trắng</div>
         <div class="slider" data-key="temperature" data-min="-100" data-max="100" data-step="1" data-label="Nhiệt độ" data-class="temp"></div>
         <div class="slider" data-key="tint" data-min="-100" data-max="100" data-step="1" data-label="Tint" data-class="tint"></div>
@@ -211,11 +217,12 @@
             <option value="aahd">AAHD</option>
           </select>
         </label>
+        <label class="check" title="Dựng lại kênh màu bị cắt ở vùng cháy từ các kênh còn lại. Kéo thanh Trắng sang trái để lấy lại chi tiết (đổi sẽ giải mã lại ảnh)."><input type="checkbox" id="highlight-reconstruction" /> Khôi phục vùng cháy</label>
         <div class="hint">Giảm nhiễu nhìn rõ nhất ở 100% (phím 1).</div>
       </section>
       <section class="card muted">
         <h3>Sắp có</h3>
-        <div class="hint">Độ nét, hồ sơ DCP.</div>
+        <div class="hint">Độ nét.</div>
       </section>
     </aside>
   </main>
@@ -229,6 +236,11 @@
           <span id="lib-path" class="lib-path-text">Chưa chọn thư mục</span>
         </div>
         <ul id="lib-folders" class="lib-folders"></ul>
+      </section>
+      <section class="card">
+        <h3>Catalog <button id="cat-add" class="link" title="Thêm thư mục đang xem (cả thư mục con) vào catalog để tìm, lọc trên nhiều thư mục">+ Thêm thư mục này</button></h3>
+        <ul id="cat-roots" class="lib-folders"></ul>
+        <div class="hint"><span id="cat-status"></span> <button id="cat-sync" class="link" title="Quét lại mọi thư mục trong catalog">Quét lại</button></div>
       </section>
       <section class="card">
         <h3>Gần đây</h3>
@@ -245,7 +257,14 @@
           <option value="edited">Đã chỉnh</option>
           <option value="unedited">Chưa chỉnh</option>
         </select>
-        <input id="lib-f-text" type="text" placeholder="Tìm tên file" spellcheck="false" />
+        <select id="lib-f-flag" title="Lọc theo cờ (P chọn, X loại, U bỏ cờ)">
+          <option value="all">Mọi cờ</option>
+          <option value="no-reject">Ẩn ảnh bị loại</option>
+          <option value="pick">Ảnh được chọn</option>
+          <option value="reject">Ảnh bị loại</option>
+          <option value="none">Chưa gắn cờ</option>
+        </select>
+        <input id="lib-f-text" type="text" placeholder="Tìm tên file, máy, ống kính" spellcheck="false" />
         <span class="spacer"></span>
         <select id="lib-sort" title="Sắp xếp">
           <option value="name">Tên file</option>
@@ -268,8 +287,13 @@
         <div class="lib-rate">
           <div id="lib-rate-stars" class="lib-stars big"></div>
           <div id="lib-rate-labels" class="lib-labels"></div>
+          <div class="lib-flags">
+            <button id="lib-flag-pick" class="chip-flag" title="Chọn (P)">⚑ Chọn</button>
+            <button id="lib-flag-reject" class="chip-flag" title="Loại (X); U để bỏ cờ">✕ Loại</button>
+          </div>
         </div>
         <button id="lib-open" class="primary wide" disabled>Mở trong Chỉnh sửa</button>
+        <button id="lib-export" class="wide" disabled title="Xuất các ảnh đã chọn theo chỉnh sửa đã lưu (Ctrl+Shift+E)">Xuất ảnh đã chọn…</button>
       </section>
       <section class="card">
         <h3>Thông tin</h3>
@@ -279,6 +303,7 @@
         <h3>Phím tắt</h3>
         <div class="hint lib-keys">
           <b>0–5</b> chấm sao · <b>6–9</b> nhãn đỏ, vàng, lục, lam<br />
+          <b>P</b> chọn · <b>X</b> loại · <b>U</b> bỏ cờ · <b>Ctrl+Shift+E</b> xuất ảnh đã chọn<br />
           <b>Mũi tên</b> chọn ảnh · <b>Shift/Ctrl + nhấp</b> chọn nhiều · <b>Ctrl+A</b> chọn hết<br />
           <b>Enter</b> hoặc nhấp đúp: mở chỉnh sửa · <b>G</b> thư viện · <b>D</b> chỉnh sửa
         </div>
@@ -291,8 +316,44 @@
     <div class="status"><span id="status-backend"></span><span id="status-render"></span></div>
   </footer>
 
+  <dialog id="export-dialog" class="export-dialog">
+    <form id="exp-form" method="dialog">
+      <h2 id="exp-title">Xuất ảnh</h2>
+      <div id="exp-sub" class="hint"></div>
+      <label class="field">Định dạng
+        <select id="exp-format">
+          <option value="jpeg">JPEG (8-bit)</option>
+          <option value="tiff16">TIFF 16-bit</option>
+        </select>
+      </label>
+      <label class="field" id="exp-quality-row">Chất lượng <span class="exp-q"><input id="exp-quality" type="range" min="50" max="100" step="1" /> <span id="exp-quality-val"></span></span></label>
+      <label class="field">Không gian màu
+        <select id="exp-space">
+          <option value="srgb">sRGB (web, mặc định)</option>
+          <option value="display_p3">Display P3</option>
+          <option value="adobe_rgb">Adobe RGB (in ấn)</option>
+          <option value="pro_photo">ProPhoto RGB</option>
+        </select>
+      </label>
+      <div class="field">
+        <label class="check"><input type="checkbox" id="exp-resize" /> Thu nhỏ, cạnh dài</label>
+        <span><input id="exp-long-edge" type="number" min="16" max="65535" step="1" /> px</span>
+      </div>
+      <div id="exp-hint" class="hint"></div>
+      <div id="exp-progress" class="exp-progress hidden">
+        <progress id="exp-bar" value="0" max="1"></progress>
+        <div id="exp-status" class="hint"></div>
+      </div>
+      <div class="exp-actions">
+        <button id="exp-cancel">Huỷ</button>
+        <button id="exp-go" class="primary">Xuất…</button>
+      </div>
+    </form>
+  </dialog>
+
   <script src="main.js"></script>
   <script src="masks.js"></script>
   <script src="library.js"></script>
+  <script src="export.js"></script>
 </body>
 </html>

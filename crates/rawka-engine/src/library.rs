@@ -6,7 +6,7 @@
 //! nửa kích thước và develop với tham số mặc định. Thumbnail phản ánh xoay 90°, lật và cắt
 //! trong sidecar; các chỉnh màu/tông chưa được áp (ảnh nhúng là JPEG của máy ảnh).
 
-use crate::params::{self, ColorLabel, EditParams, Geometry, LibraryMeta};
+use crate::params::{self, ColorLabel, EditParams, Flag, Geometry, LibraryMeta};
 use crate::{pipeline, EngineError, Result};
 use image::{imageops, DynamicImage, RgbImage};
 use rawka_sys::{DecodeOptions, EmbeddedPreview};
@@ -48,6 +48,7 @@ pub struct PhotoEntry {
     pub modified: i64,
     pub rating: u8,
     pub label: Option<ColorLabel>,
+    pub flag: Option<Flag>,
     /// Tham số trong sidecar khác mặc định.
     pub edited: bool,
 }
@@ -109,6 +110,7 @@ pub fn scan_folder(dir: &Path) -> Result<FolderListing> {
                 Some((lib, p)) => (lib, p != EditParams::default()),
                 None => (LibraryMeta::default(), false),
             };
+            let lib = crate::xmp::effective(&path, lib);
             PhotoEntry {
                 path: path.to_string_lossy().into_owned(),
                 file_name,
@@ -116,6 +118,7 @@ pub fn scan_folder(dir: &Path) -> Result<FolderListing> {
                 modified: mtime_secs(&md),
                 rating: lib.rating,
                 label: lib.label,
+                flag: lib.flag,
                 edited,
             }
         })
@@ -130,13 +133,17 @@ pub fn scan_folder(dir: &Path) -> Result<FolderListing> {
     })
 }
 
-/// Cập nhật sao và/hoặc nhãn màu cho nhiều ảnh. `label: Some(None)` = bỏ nhãn.
-/// Trả về (đường dẫn, lỗi) của các file không ghi được.
-pub fn set_library_meta(
-    paths: &[PathBuf],
-    rating: Option<u8>,
-    label: Option<Option<ColorLabel>>,
-) -> Vec<(String, String)> {
+/// Thay đổi sao / nhãn / cờ cho nhiều ảnh. `None` = giữ nguyên; `Some(None)` = bỏ nhãn/cờ.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MetaChange {
+    pub rating: Option<u8>,
+    pub label: Option<Option<ColorLabel>>,
+    pub flag: Option<Option<Flag>>,
+}
+
+/// Cập nhật sao, nhãn màu, cờ cho nhiều ảnh (giữ phần không đổi, kể cả giá trị lấy từ XMP lúc
+/// trước). Trả về (đường dẫn, lỗi) của các file không ghi được.
+pub fn set_library_meta(paths: &[PathBuf], change: MetaChange) -> Vec<(String, String)> {
     paths
         .par_iter()
         .filter_map(|p| {
@@ -144,13 +151,19 @@ pub fn set_library_meta(
                 if !p.is_file() {
                     return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "không thấy file"));
                 }
-                let mut lib = params::load_library_meta(p);
-                if let Some(r) = rating {
+                // Bắt đầu từ giá trị đang hiển thị (có thể lấy từ XMP), để đổi sao không làm mất
+                // nhãn có sẵn.
+                let mut lib = crate::xmp::effective(p, params::load_library_meta(p));
+                if let Some(r) = change.rating {
                     lib.rating = r.min(5);
                 }
-                if let Some(l) = label {
+                if let Some(l) = change.label {
                     lib.label = l;
                 }
+                if let Some(f) = change.flag {
+                    lib.flag = f;
+                }
+                lib.manual = true;
                 params::save_library_meta(p, lib)
             })();
             res.err().map(|e| (p.to_string_lossy().into_owned(), e.to_string()))
@@ -246,13 +259,68 @@ impl ThumbCache {
         Ok((t, key))
     }
 
-    /// Thumbnail để hiển thị: áp xoay 90°, lật và cắt trong sidecar (nếu có).
+    /// Đường dẫn bản thumbnail áp đủ chỉnh sửa cho tham số `p`, hoặc `None` nếu `p` không có
+    /// chỉnh màu (khi đó dùng thumbnail ảnh nhúng + hình học là đủ).
+    fn edited_path(&self, key: &str, p: &EditParams) -> Option<PathBuf> {
+        let p = p.sanitized();
+        if (EditParams { geometry: Geometry::default(), ..p.clone() }) == EditParams::default() {
+            return None;
+        }
+        let h = fnv1a(&[serde_json::to_string(&p).unwrap_or_default().as_bytes()]);
+        Some(self.dir.join(format!("{key}-e{h:016x}.jpg")))
+    }
+
+    /// Lưu thumbnail áp đủ chỉnh sửa (từ ảnh xem trước đã kết xuất, RGBA) cho tham số `p`.
+    pub fn store_edited(&self, raw: &Path, edge: u32, p: &EditParams, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
+        let md = std::fs::metadata(raw)?;
+        let key = Self::key(raw, &md, edge);
+        let Some(path) = self.edited_path(&key, p) else { return Ok(()) };
+        let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|px| [px[0], px[1], px[2]]).collect();
+        let img = RgbImage::from_raw(w, h, rgb).ok_or_else(|| EngineError::Invalid("kích thước ảnh sai".into()))?;
+        std::fs::create_dir_all(&self.dir)?;
+        write_atomic(&path, &encode_jpeg(&fit(img, edge))?)?;
+        Ok(())
+    }
+
+    /// Tạo bản thumbnail áp đủ chỉnh sửa bằng cách giải mã và kết xuất ảnh (chậm: ~1 s). Dùng
+    /// cho ảnh được chỉnh mà chưa mở trong Develop (áp preset hàng loạt, sidecar từ máy khác).
+    pub fn render_edited(&self, raw: &Path, edge: u32) -> Result<()> {
+        // Mỗi lần một ảnh: mỗi lần kết xuất giữ cả ảnh gốc dạng float trong bộ nhớ.
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let p = params::load_summary(raw).map(|(_, p)| p).unwrap_or_default();
+        let mut engine = crate::Engine::new(false);
+        engine.open(raw)?;
+        let f = engine.render_preview(&p)?;
+        self.store_edited(raw, edge, &p, f.width, f.height, f.rgba())
+    }
+
+    /// Thumbnail để hiển thị. Trả kèm `true` nếu ảnh có chỉnh màu mà chưa có bản áp chỉnh sửa
+    /// (khi đó trả bản ảnh nhúng + hình học; gọi `render_edited` ở nền rồi lấy lại).
     ///
-    /// Bản đã áp hình học cũng được lưu đệm (`<khoá>-g<băm hình học>.jpg`), để cuộn lưới thư
-    /// viện không phải giải mã rồi mã hoá lại JPEG mỗi lần.
-    pub fn get(&self, raw: &Path, edge: u32) -> Result<Thumbnail> {
+    /// Ảnh không chỉnh màu: áp xoay 90°, lật và cắt trong sidecar lên ảnh nhúng. Bản này cũng
+    /// được lưu đệm (`<khoá>-g<băm hình học>.jpg`), để cuộn lưới thư viện không phải giải mã rồi
+    /// mã hoá lại JPEG mỗi lần.
+    pub fn get_full(&self, raw: &Path, edge: u32) -> Result<(Thumbnail, bool)> {
         let (t, key) = self.base_keyed(raw, edge)?;
-        let geometry = params::load_summary(raw).map(|(_, p)| p.geometry).unwrap_or_default();
+        let p = params::load_summary(raw).map(|(_, p)| p).unwrap_or_default();
+        let mut stale = false;
+        if let Some(ep) = self.edited_path(&key, &p) {
+            if let Ok(jpeg) = std::fs::read(&ep) {
+                return Ok((Thumbnail { info: t.info, jpeg }, false));
+            }
+            stale = true;
+        }
+        self.with_geometry(t, &key, &p.geometry).map(|t| (t, stale))
+    }
+
+    /// Như `get_full`, bỏ cờ.
+    pub fn get(&self, raw: &Path, edge: u32) -> Result<Thumbnail> {
+        self.get_full(raw, edge).map(|(t, _)| t)
+    }
+
+    fn with_geometry(&self, t: Thumbnail, key: &str, geometry: &Geometry) -> Result<Thumbnail> {
+        let geometry = *geometry;
         // Thumbnail bỏ qua góc thẳng ảnh (xem apply_geometry).
         let g = Geometry { angle: 0.0, ..geometry }.sanitized();
         if g.is_identity() {
@@ -438,15 +506,22 @@ mod tests {
         assert!(l.photos[1].edited);
 
         let a = dir.join("A.arw");
-        let failed = set_library_meta(&[a.clone(), b.clone()], Some(4), Some(Some(ColorLabel::Red)));
+        let failed = set_library_meta(
+            &[a.clone(), b.clone()],
+            MetaChange { rating: Some(4), label: Some(Some(ColorLabel::Red)), ..Default::default() },
+        );
         assert!(failed.is_empty(), "{failed:?}");
-        let failed = set_library_meta(std::slice::from_ref(&a), Some(9), Some(None));
+        let failed = set_library_meta(
+            std::slice::from_ref(&a),
+            MetaChange { rating: Some(9), label: Some(None), flag: Some(Some(Flag::Reject)) },
+        );
         assert!(failed.is_empty());
-        let failed = set_library_meta(&[dir.join("khong-co.ARW")], Some(1), None);
+        let failed =
+            set_library_meta(&[dir.join("khong-co.ARW")], MetaChange { rating: Some(1), ..Default::default() });
         assert_eq!(failed.len(), 1);
 
         let l = scan_folder(&dir).unwrap();
-        assert_eq!((l.photos[0].rating, l.photos[0].label), (5, None));
+        assert_eq!((l.photos[0].rating, l.photos[0].label, l.photos[0].flag), (5, None, Some(Flag::Reject)));
         assert_eq!((l.photos[1].rating, l.photos[1].label), (4, Some(ColorLabel::Red)));
         // Chấm sao không biến ảnh thành "đã chỉnh".
         assert!(!l.photos[0].edited);
@@ -457,7 +532,10 @@ mod tests {
         // Ghi tham số từ trình chỉnh sửa giữ nguyên sao/nhãn.
         params::save_sidecar(&b, &EditParams { exposure: 2.0, ..Default::default() }).unwrap();
         params::save_sidecar_with_history(&b, &edited, Default::default(), 0).unwrap();
-        assert_eq!(params::load_library_meta(&b), LibraryMeta { rating: 4, label: Some(ColorLabel::Red) });
+        assert_eq!(
+            params::load_library_meta(&b),
+            LibraryMeta { rating: 4, label: Some(ColorLabel::Red), flag: None, manual: true }
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -48,7 +48,15 @@ typedef struct rk_metadata {
 typedef struct rk_decode_options {
     int32_t half_size;   /* 1 = giải mã nửa kích thước (nhanh, cho xem trước) */
     int32_t demosaic;    /* 0 = mặc định (RCD), xem RK_DEMOSAIC_* */
+    int32_t highlights;  /* RK_HIGHLIGHTS_CLIP (0) hoặc RK_HIGHLIGHTS_RECONSTRUCT */
 } rk_decode_options;
+
+/* Vùng cháy (kênh chạm mức bão hoà cảm biến):
+ *  CLIP: cắt mọi kênh ở mức bão hoà của kênh bão hoà sớm nhất (1.0), vùng cháy trắng phẳng.
+ *  RECONSTRUCT: giữ dữ liệu trên mức đó và dựng lại kênh bị cắt (rk_reconstruct_highlights);
+ *  giá trị có thể vượt 1.0. Vùng không cháy giống hệt CLIP. */
+#define RK_HIGHLIGHTS_CLIP 0
+#define RK_HIGHLIGHTS_RECONSTRUCT 1
 
 /* Bayer: RCD là thuật toán riêng của Rawka (core/src/demosaic_rcd.cpp), các thuật toán
  * còn lại của LibRaw. X-Trans (Fujifilm) luôn dùng Markesteijn 3 lượt của LibRaw. */
@@ -76,6 +84,12 @@ int rk_decode_file(const char* path_utf8, const rk_decode_options* opts,
 typedef float* (*rk_alloc_fn)(void* ctx, size_t n_floats);
 int rk_decode_file_alloc(const char* path_utf8, const rk_decode_options* opts, rk_alloc_fn alloc, void* alloc_ctx,
                          int32_t* out_width, int32_t* out_height, rk_metadata* out_meta, char* err, size_t err_len);
+
+/*
+ * Dựng lại kênh bị cắt ở vùng cháy, tại chỗ. rgb: camera RGB tuyến tính đã cân trắng (chưa nhân
+ * ma trận màu), w*h*3 float; clip[c]: mức bão hoà của kênh c. Trả về số điểm cháy đã xử lý.
+ */
+int64_t rk_reconstruct_highlights(float* rgb, int32_t w, int32_t h, const float clip[3]);
 
 void rk_image_free(rk_image* img);
 int32_t rk_image_width(const rk_image* img);
@@ -113,14 +127,28 @@ int rk_lens_correct_region(const float* src, int32_t sx, int32_t sy, int32_t sw,
 /* 1 nếu bản build có Lensfun. */
 int rk_has_lensfun(void);
 
+/* Không gian màu đầu ra khi xuất file. */
+#define RK_SPACE_SRGB 0
+#define RK_SPACE_DISPLAY_P3 1
+#define RK_SPACE_ADOBE_RGB 2
+#define RK_SPACE_PROPHOTO 3
+
 /*
- * Chuyển Rec.2020 tuyến tính (float, đã tone-map về 0..1) sang sRGB 8-bit
- * bằng LittleCMS. dst có pixel_count*3 byte.
+ * Chuyển Rec.2020 tuyến tính (float, đã tone-map; kẹp về 0..1) sang không gian `space`
+ * (RK_SPACE_*) bằng LittleCMS, colorimetric tương đối. bits = 8 (dst: pixel_count*3 byte) hoặc
+ * 16 (dst: pixel_count*3 uint16_t, thứ tự byte của máy). An toàn khi gọi song song.
  */
+int rk_rec2020_to_output(const float* src, void* dst, size_t pixel_count, int32_t space, int32_t bits,
+                         char* err, size_t err_len);
+
+/* Như rk_rec2020_to_output với sRGB 8-bit. */
 int rk_rec2020_to_srgb8(const float* src, uint8_t* dst, size_t pixel_count,
                         char* err, size_t err_len);
 
-/* Ghi hồ sơ ICC sRGB vào buf. Trả về số byte cần (gọi với buf=NULL để hỏi kích thước). */
+/* Ghi hồ sơ ICC của không gian `space` vào buf. Trả về số byte cần (gọi với buf=NULL để hỏi
+ * kích thước), 0 nếu `space` không hợp lệ. Ngày trong header cố định để file xuất ổn định. */
+size_t rk_output_icc(int32_t space, uint8_t* buf, size_t cap);
+/* = rk_output_icc(RK_SPACE_SRGB, ...) */
 size_t rk_srgb_icc(uint8_t* buf, size_t cap);
 
 /*
@@ -157,6 +185,9 @@ typedef struct rk_thumb_info {
 int rk_read_thumbnail(const char* path_utf8, int32_t min_edge, uint8_t** out_data, size_t* out_len,
                       rk_thumb_info* info, char* err, size_t err_len);
 void rk_buffer_free(uint8_t* buf);
+
+/* Chỉ đọc metadata (như rk_read_thumbnail nhưng không lấy ảnh nhúng; các trường thumb_* = 0). */
+int rk_read_info(const char* path_utf8, rk_thumb_info* info, char* err, size_t err_len);
 
 #ifdef __cplusplus
 }

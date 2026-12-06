@@ -3,7 +3,8 @@
 //!   cargo run --release -p rawka-engine --example develop -- ANH.CR3 ra.jpg [--ev 1.0] [--temp 20] [--tint 0]
 //!       [--contrast 30] [--highlights N] [--shadows N] [--whites N] [--blacks N] [--lens]
 //!       [--nr-luma 30] [--nr-chroma 25] [--angle 3] [--rot 1] [--flip]
-//!       [--crop x,y,w,h] [--demosaic rcd|ahd|dht|dcb|aahd] [--crop100 ra_100.png] [--cpu]
+//!       [--crop x,y,w,h] [--demosaic rcd|ahd|dht|dcb|aahd] [--no-hl] [--crop100 ra_100.png] [--cpu]
+//!       [--tiff] [--space srgb|display_p3|adobe_rgb|pro_photo] [--long-edge 2048] [--quality 92]
 use rawka_engine::{
     params::{CropRect, DemosaicMethod, EditParams},
     Engine,
@@ -21,6 +22,7 @@ fn main() {
     let mut p = EditParams::default();
     let mut use_gpu = true;
     let mut crop100: Option<String> = None;
+    let mut opts = rawka_engine::export::ExportOptions::default();
     let rest: Vec<String> = args.collect();
     let mut i = 0;
     while i < rest.len() {
@@ -93,7 +95,22 @@ fn main() {
                 i += 1;
             }
             "--lens" => p.lens_correction = true,
+            "--tiff" => opts.format = rawka_engine::export::ExportFormat::Tiff16,
+            "--space" => {
+                let name = rest.get(i + 1).cloned().unwrap_or_default();
+                opts.color_space = serde_json::from_value(serde_json::Value::String(name)).expect("không gian màu lạ");
+                i += 1;
+            }
+            "--long-edge" => {
+                opts.long_edge = rest.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(0);
+                i += 1;
+            }
+            "--quality" => {
+                opts.quality = rest.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(92);
+                i += 1;
+            }
             "--cpu" => use_gpu = false,
+            "--no-hl" => p.highlight_reconstruction = false,
             other => eprintln!("bỏ qua tham số lạ: {other}"),
         }
         i += 1;
@@ -124,6 +141,6 @@ fn main() {
         image::save_buffer(&path, f.rgba(), f.width, f.height, image::ColorType::Rgba8).expect("ghi PNG lỗi");
     }
     let t = std::time::Instant::now();
-    engine.export_jpeg(&p, &PathBuf::from(&output), 92).expect("xuất lỗi");
+    engine.export(&p, &PathBuf::from(&output), &opts).expect("xuất lỗi");
     println!("đã xuất {output} trong {} ms", t.elapsed().as_millis());
 }

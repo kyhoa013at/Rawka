@@ -6,7 +6,10 @@
 //! - `library`: thư viện ảnh (quét thư mục, thumbnail, sao/nhãn màu)
 //! - `Engine`: phiên làm việc với một ảnh (mở, xem trước, xuất)
 
+pub mod catalog;
+pub mod dcp;
 pub mod denoise;
+pub mod export;
 pub mod geometry;
 pub mod gpu;
 pub mod history;
@@ -16,6 +19,8 @@ pub mod params;
 pub mod pipeline;
 pub mod presets;
 pub mod render;
+mod tiff;
+pub mod xmp;
 
 use denoise::NoiseSigma;
 use history::PackedHistory;
@@ -36,10 +41,6 @@ pub use rawka_sys::{has_lensfun, version as core_version};
 pub const PREVIEW_MAX_EDGE: u32 = 2048;
 /// Giới hạn số điểm ảnh của một vùng xem chi tiết (tránh yêu cầu vô lý từ giao diện).
 pub const REGION_MAX_PIXELS: u64 = 24_000_000;
-/// Số hàng mỗi dải khi xuất file (giới hạn bộ nhớ đệm của giảm nhiễu/sửa ống kính).
-const EXPORT_STRIP_ROWS: u32 = 512;
-/// Số điểm ảnh mỗi khối chuyển màu song song khi xuất.
-const CMS_CHUNK_PIXELS: usize = 32 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -128,10 +129,25 @@ impl PreviewFrame {
     }
 }
 
+/// Tuỳ chọn giải mã của ảnh đang mở; đổi thì phải giải mã lại.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DecodeSettings {
+    demosaic: DemosaicMethod,
+    highlights: bool,
+    /// Tên hồ sơ DCP (rỗng = ma trận LibRaw).
+    profile: String,
+}
+
+impl DecodeSettings {
+    fn of(p: &EditParams) -> Self {
+        DecodeSettings { demosaic: p.demosaic, highlights: p.highlight_reconstruction, profile: p.profile.clone() }
+    }
+}
+
 struct Session {
     path: PathBuf,
     meta: Metadata,
-    demosaic: DemosaicMethod,
+    decode: DecodeSettings,
     full: Arc<LinearImage>,
     preview: LinearImage,
     /// Kích thước gốc / kích thước ảnh xem trước.
@@ -258,14 +274,29 @@ fn base_key(p: &EditParams) -> String {
         p.nr_luma,
         p.nr_chroma,
         p.demosaic,
+        p.highlight_reconstruction,
+        &p.profile,
     ))
     .unwrap_or_default()
 }
 
-fn decode(path: &Path, demosaic: DemosaicMethod) -> Result<(LinearImage, Metadata)> {
+fn decode(path: &Path, d: &DecodeSettings) -> Result<(LinearImage, Metadata)> {
     let path_str = path.to_str().ok_or_else(|| std::io::Error::other("đường dẫn không phải UTF-8"))?;
-    let opts = DecodeOptions { half_size: false, demosaic: demosaic.to_core() };
-    Ok(rawka_sys::decode_file(path_str, opts)?)
+    let opts = DecodeOptions { half_size: false, demosaic: d.demosaic.to_core(), reconstruct_highlights: d.highlights };
+    let (mut img, meta) = rawka_sys::decode_file(path_str, opts)?;
+    if !d.profile.is_empty() {
+        let t0 = std::time::Instant::now();
+        let t = dcp::find(&meta.make, &meta.model, &d.profile)
+            .and_then(|p| dcp::ProfileTransform::new(&p, &meta.cam_to_rec2020, &meta.wb_as_shot));
+        match t {
+            Some(t) => {
+                t.apply(&mut img.data);
+                log::info!("áp hồ sơ \"{}\" trong {} ms", d.profile, t0.elapsed().as_millis());
+            }
+            None => log::warn!("không tìm thấy/không dùng được hồ sơ \"{}\": dùng ma trận LibRaw", d.profile),
+        }
+    }
+    Ok((img, meta))
 }
 
 fn develop_cpu(lin: &LinearImage, consts: &DevelopConstants, loc: Option<(&Locals, &PixelMap)>) -> PreviewFrame {
@@ -318,7 +349,8 @@ impl Engine {
         let sidecar = params::load_sidecar_full(path);
         let params = sidecar.as_ref().map(|s| s.params.clone()).unwrap_or_default();
         let (history, history_index) = sidecar.map(|s| (s.history, s.history_index)).unwrap_or_default();
-        let (full, meta) = decode(path, params.demosaic)?;
+        let settings = DecodeSettings::of(&params.sanitized());
+        let (full, meta) = decode(path, &settings)?;
         let decode_ms = t0.elapsed().as_millis();
         let (lens_status, lens_profile) = if !has_lensfun() {
             (LensStatus::Unsupported, None)
@@ -351,8 +383,7 @@ impl Engine {
             history,
             history_index,
         };
-        self.session =
-            Some(Self::make_session(path.to_path_buf(), full, meta, params.demosaic, lens_status, lens_profile));
+        self.session = Some(Self::make_session(path.to_path_buf(), full, meta, settings, lens_status, lens_profile));
         self.gpu_key = None;
         Ok(info)
     }
@@ -361,7 +392,7 @@ impl Engine {
         path: PathBuf,
         full: LinearImage,
         meta: Metadata,
-        demosaic: DemosaicMethod,
+        decode: DecodeSettings,
         lens_status: LensStatus,
         lens_profile: Option<String>,
     ) -> Session {
@@ -371,7 +402,7 @@ impl Engine {
         Session {
             path,
             meta,
-            demosaic,
+            decode,
             full: Arc::new(full),
             preview,
             preview_factor,
@@ -393,32 +424,34 @@ impl Engine {
         self.gpu_key = None;
     }
 
-    /// Giải mã lại nếu thuật toán demosaic thay đổi.
+    /// Giải mã lại nếu tuỳ chọn giải mã (demosaic, khôi phục vùng cháy) thay đổi.
     ///
     /// Ảnh cũ được giải phóng trước khi giải mã lại (như `open`). Nếu giải mã lỗi thì thử khôi
-    /// phục bằng thuật toán cũ; vẫn lỗi thì engine không còn ảnh nào.
-    fn ensure_demosaic(&mut self, m: DemosaicMethod) -> Result<()> {
+    /// phục bằng tuỳ chọn cũ; vẫn lỗi thì engine không còn ảnh nào.
+    fn ensure_decoded(&mut self, p: &EditParams) -> Result<()> {
+        let m = DecodeSettings::of(p);
         let s = self.session.as_ref().ok_or(EngineError::NoImage)?;
-        if s.demosaic == m {
+        if s.decode == m {
             return Ok(());
         }
         let s = self.session.take().ok_or(EngineError::NoImage)?;
         self.gpu_key = None;
-        let (path, old, lens_status, lens_profile) = (s.path, s.demosaic, s.lens_status, s.lens_profile);
+        let (path, old, lens_status, lens_profile) = (s.path, s.decode, s.lens_status, s.lens_profile);
         // Ảnh làm việc cũ có thể còn được giữ bởi một lần xuất file đang chạy (Arc); khi đó
         // bộ nhớ được trả lại lúc xuất xong.
         drop((s.full, s.preview, s.preview_cache, s.detail_cache, s.mask_cache, s.sky_cache));
-        let (decoded, used) = match decode(&path, m) {
-            Ok(d) => (d, m),
+        let (decoded, used) = match decode(&path, &m) {
+            Ok(d) => (d, m.clone()),
             Err(e) => {
                 log::warn!("giải mã lại bằng {m:?} lỗi: {e}; khôi phục {old:?}");
-                (decode(&path, old)?, old)
+                (decode(&path, &old)?, old)
             }
         };
         let (full, meta) = decoded;
+        let ok = used == m;
         self.session = Some(Self::make_session(path, full, meta, used, lens_status, lens_profile));
-        if used != m {
-            return Err(EngineError::Invalid(format!("không giải mã được bằng thuật toán {m:?}")));
+        if !ok {
+            return Err(EngineError::Invalid(format!("không giải mã được với tuỳ chọn {m:?}")));
         }
         Ok(())
     }
@@ -437,7 +470,7 @@ impl Engine {
     /// Như `render_preview`; `overlay` = chỉ số mặt nạ cần tô lớp phủ đỏ (xem vùng chọn).
     pub fn render_preview_with(&mut self, params: &EditParams, overlay: Option<usize>) -> Result<PreviewFrame> {
         let p = params.sanitized();
-        self.ensure_demosaic(p.demosaic)?;
+        self.ensure_decoded(&p)?;
         let key = base_key(&p);
         let s = self.session.as_mut().ok_or(EngineError::NoImage)?;
         let base = match &s.preview_cache {
@@ -517,7 +550,7 @@ impl Engine {
             return Err(EngineError::Invalid(format!("vùng {w}×{h} @ {scale}")));
         }
         let p = params.sanitized();
-        self.ensure_demosaic(p.demosaic)?;
+        self.ensure_decoded(&p)?;
         let s = self.session.as_mut().ok_or(EngineError::NoImage)?;
         let key = format!("{}|{x:.3},{y:.3},{w},{h},{scale:.6}", base_key(&p));
         let base = match &s.detail_cache {
@@ -563,14 +596,25 @@ impl Engine {
         export_jpeg(&src, params, out, quality)
     }
 
+    /// Xuất file theo `opts` (định dạng, không gian màu, kích thước).
+    pub fn export(&mut self, params: &EditParams, out: &Path, opts: &export::ExportOptions) -> Result<()> {
+        let src = self.export_source(params)?;
+        export::export(&src, params, out, opts)
+    }
+
     /// Ảnh gốc + metadata để xuất file mà không giữ khoá Engine (giải mã lại trước nếu
     /// thuật toán demosaic trong `params` khác ảnh đang mở).
     pub fn export_source(&mut self, params: &EditParams) -> Result<ExportSource> {
-        self.ensure_demosaic(params.demosaic)?;
+        self.ensure_decoded(&params.sanitized())?;
         let s = self.session.as_mut().ok_or(EngineError::NoImage)?;
         let noise = if params.nr_luma > 0.0 || params.nr_chroma > 0.0 { s.noise_full() } else { [0.0; 3] };
         let mask_rasters = s.mask_rasters(&params.sanitized());
         Ok(ExportSource { full: Arc::clone(&s.full), meta: s.meta.clone(), noise, mask_rasters })
+    }
+
+    /// Hồ sơ DCP tìm được cho máy của ảnh đang mở.
+    pub fn profiles(&self) -> Vec<dcp::ProfileInfo> {
+        self.session.as_ref().map(|s| dcp::profiles_for(&s.meta.make, &s.meta.model)).unwrap_or_default()
     }
 
     pub fn current_path(&self) -> Option<&Path> {
@@ -587,56 +631,9 @@ pub struct ExportSource {
     pub mask_rasters: Vec<Option<Arc<MaskRaster>>>,
 }
 
-/// Xử lý ảnh đầy đủ theo dải rồi ghi JPEG.
+/// Xuất JPEG sRGB kích thước đầy đủ (xem `export::export` cho các tuỳ chọn khác).
 pub fn export_jpeg(src: &ExportSource, params: &EditParams, out: &Path, quality: u8) -> Result<()> {
-    let p = params.sanitized();
-    let full = &src.full;
-    let (ow, oh) = geometry::output_dims(full.width, full.height, &p.geometry);
-    if ow > u16::MAX as u32 || oh > u16::MAX as u32 {
-        return Err(EngineError::Invalid(format!("JPEG tối đa 65535 điểm mỗi cạnh, ảnh là {ow}×{oh}")));
-    }
-    let consts = DevelopConstants::from_sanitized(&p);
-    let gm = geometry::GeomMap::new(full.width, full.height, &p.geometry);
-    let locals = Locals::new(&p.masks, full.width, full.height, &src.mask_rasters, None);
-    let lvl = Level { img: full, factor: 1.0, noise: src.noise };
-    let mut srgb = vec![0u8; ow as usize * oh as usize * 3];
-    for (k, chunk) in srgb.chunks_mut(ow as usize * 3 * EXPORT_STRIP_ROWS as usize).enumerate() {
-        let rows = (chunk.len() / (ow as usize * 3)) as u32;
-        let region = Region { x: 0.0, y: (k as u32 * EXPORT_STRIP_ROWS) as f64, out_w: ow, out_h: rows, scale: 1.0 };
-        let mut lin = render::render_linear(&lvl, full.width, full.height, &src.meta, &p, region)?;
-        if locals.is_empty() {
-            lin.data.par_chunks_mut(3).for_each(|px| {
-                let d = consts.apply([px[0], px[1], px[2]]);
-                px.copy_from_slice(&d);
-            });
-        } else {
-            let map = PixelMap::for_region(&gm, 0.0, region.y, 1.0);
-            lin.data.par_chunks_mut(ow as usize * 3).enumerate().for_each(|(j, row)| {
-                for (i, px) in row.chunks_mut(3).enumerate() {
-                    let (sx, sy) = map.at(i, j);
-                    let (d, _) = consts.apply_local([px[0], px[1], px[2]], &locals, sx, sy);
-                    px.copy_from_slice(&d);
-                }
-            });
-        }
-        // LittleCMS chạy đơn luồng trong mỗi lời gọi: chia dải thành khối cho nhiều luồng
-        // (trước đây khâu này chiếm ~70% thời gian xuất).
-        lin.data
-            .par_chunks(CMS_CHUNK_PIXELS * 3)
-            .zip(chunk.par_chunks_mut(CMS_CHUNK_PIXELS * 3))
-            .try_for_each(|(s, d)| rawka_sys::rec2020_to_srgb8_into(s, d))?;
-    }
-
-    // jpeg-encoder (SIMD) nhanh hơn bộ mã hoá của crate `image` ~40% với cùng chất lượng
-    // (PSNR ngang nhau), file lớn hơn ~2,5%. Không giảm mẫu màu (4:4:4) như trước.
-    let file = std::fs::File::create(out)?;
-    let mut writer = std::io::BufWriter::new(file);
-    let mut enc = jpeg_encoder::Encoder::new(&mut writer, quality.clamp(1, 100));
-    enc.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
-    enc.add_icc_profile(&rawka_sys::srgb_icc())?;
-    enc.encode(&srgb, ow as u16, oh as u16, jpeg_encoder::ColorType::Rgb)?;
-    std::io::Write::flush(&mut writer)?;
-    Ok(())
+    export::export(src, params, out, &export::ExportOptions { quality, ..Default::default() })
 }
 
 /// Thu nhỏ bằng lọc hộp (trung bình vùng) sao cho cạnh dài <= max_edge.

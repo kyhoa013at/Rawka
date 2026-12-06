@@ -46,6 +46,50 @@ int pick_thumb(const LibRaw& lr, int min_edge) {
 
 } // namespace
 
+namespace {
+
+void fill_info(LibRaw& lr, rk_thumb_info* info) {
+    const auto& id = lr.imgdata.idata;
+    const auto& o = lr.imgdata.other;
+    const auto& s = lr.imgdata.sizes;
+    rawka::copy_str(info->make, sizeof(info->make), id.make);
+    rawka::copy_str(info->model, sizeof(info->model), id.model);
+    const char* lens = lr.imgdata.lens.Lens;
+    if ((!lens || !lens[0]) && lr.imgdata.lens.makernotes.Lens[0]) lens = lr.imgdata.lens.makernotes.Lens;
+    rawka::copy_str(info->lens, sizeof(info->lens), lens);
+    info->iso = o.iso_speed;
+    info->shutter_s = o.shutter;
+    info->aperture = o.aperture;
+    info->focal_mm = o.focal_len;
+    info->timestamp = static_cast<int64_t>(o.timestamp);
+    info->flip = s.flip;
+    bool swap = s.flip & 4;
+    info->width = swap ? s.height : s.width;
+    info->height = swap ? s.width : s.height;
+}
+
+} // namespace
+
+extern "C" int rk_read_info(const char* path, rk_thumb_info* info, char* err, size_t err_len) {
+    if (!path || !info) {
+        set_err(err, err_len, "tham số không hợp lệ");
+        return RK_ERR_ARG;
+    }
+    std::memset(info, 0, sizeof(*info));
+    std::unique_ptr<LibRaw> lr(new (std::nothrow) LibRaw(0));
+    if (!lr) {
+        set_err(err, err_len, "hết bộ nhớ");
+        return RK_ERR_NOMEM;
+    }
+    int rc = open_utf8(*lr, path);
+    if (rc != LIBRAW_SUCCESS) {
+        set_err(err, err_len, std::string("không mở được file: ") + libraw_strerror(rc));
+        return rc == LIBRAW_FILE_UNSUPPORTED ? RK_ERR_UNSUPPORTED : RK_ERR_IO;
+    }
+    fill_info(*lr, info);
+    return RK_OK;
+}
+
 extern "C" int rk_read_thumbnail(const char* path, int32_t min_edge, uint8_t** out_data, size_t* out_len,
                                  rk_thumb_info* info, char* err, size_t err_len) {
     if (!path || !out_data || !out_len || !info) {
@@ -68,23 +112,7 @@ extern "C" int rk_read_thumbnail(const char* path, int32_t min_edge, uint8_t** o
     }
 
     // Metadata có ngay sau open_file, kể cả khi file không có ảnh nhúng.
-    const auto& id = lr->imgdata.idata;
-    const auto& o = lr->imgdata.other;
-    const auto& s = lr->imgdata.sizes;
-    rawka::copy_str(info->make, sizeof(info->make), id.make);
-    rawka::copy_str(info->model, sizeof(info->model), id.model);
-    const char* lens = lr->imgdata.lens.Lens;
-    if ((!lens || !lens[0]) && lr->imgdata.lens.makernotes.Lens[0]) lens = lr->imgdata.lens.makernotes.Lens;
-    rawka::copy_str(info->lens, sizeof(info->lens), lens);
-    info->iso = o.iso_speed;
-    info->shutter_s = o.shutter;
-    info->aperture = o.aperture;
-    info->focal_mm = o.focal_len;
-    info->timestamp = static_cast<int64_t>(o.timestamp);
-    info->flip = s.flip;
-    bool swap = s.flip & 4;
-    info->width = swap ? s.height : s.width;
-    info->height = swap ? s.width : s.height;
+    fill_info(*lr, info);
 
     int idx = pick_thumb(*lr, min_edge > 0 ? min_edge : 0);
     rc = idx >= 0 ? lr->unpack_thumb_ex(idx) : lr->unpack_thumb();
