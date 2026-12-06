@@ -27,6 +27,8 @@
   học máy); đảo ngược, giới hạn theo độ sáng, lượng; mỗi mặt nạ có phơi sáng, nhiệt độ, tint, tương
   phản, vùng sáng/tối, bão hoà. Toạ độ mặt nạ theo ảnh nguồn nên cắt/xoay sau vẫn bám đúng chỗ.
   Chạy trên GPU (xem trước), CPU (xem 100%, xuất) với test đối chiếu; lớp phủ đỏ xem vùng chọn (phím O).
+- Khôi phục vùng cháy khi giải mã (opposed inpainting), bật/tắt trong thẻ Chi tiết; ảnh chỉnh từ
+  trước giữ nguyên chế độ cắt.
 
 ## Tiếp theo (gợi ý theo thứ tự)
 
@@ -34,7 +36,8 @@
    Giảm nhiễu nâng cao (non-local means trên GPU), thẳng ảnh tự động bằng phát hiện đường.
 2. **Hồ sơ DNG/DCP**: đọc ColorMatrix1/2 + ForwardMatrix, nội suy theo nhiệt độ màu; HueSatMap /
    LookTable (3D LUT) trên GPU. Cân trắng tuyệt đối theo Kelvin thay vì tương đối.
-3. **Khôi phục vùng cháy** (highlight reconstruction) trước khi cắt.
+3. **Vùng cháy**: khôi phục cả chỗ ba kênh đều cháy (lan sắc độ/độ sáng từ viền vào, inpainting
+   theo đoạn), thay vì chỉ dùng sắc độ trung bình.
 4. **Thêm công cụ**: vibrance/saturation, vùng sáng/tối cục bộ (local tone mapping), độ nét;
    mặt nạ: chọn chủ thể/người (cần mô hình ONNX), dải màu, độ nét/khử mờ cục bộ.
 5. **Sigmoid giữ sắc độ** (hue-preserving) thay cho áp dụng từng kênh.

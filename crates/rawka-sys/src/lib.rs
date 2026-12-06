@@ -82,7 +82,11 @@ pub mod ffi {
     pub struct rk_decode_options {
         pub half_size: i32,
         pub demosaic: i32,
+        pub highlights: i32,
     }
+
+    pub const RK_HIGHLIGHTS_CLIP: i32 = 0;
+    pub const RK_HIGHLIGHTS_RECONSTRUCT: i32 = 1;
 
     extern "C" {
         pub fn rk_version() -> *const c_char;
@@ -105,6 +109,7 @@ pub mod ffi {
             err: *mut c_char,
             err_len: usize,
         ) -> c_int;
+        pub fn rk_reconstruct_highlights(rgb: *mut f32, w: i32, h: i32, clip: *const f32) -> i64;
         pub fn rk_image_free(img: *mut rk_image);
         pub fn rk_image_width(img: *const rk_image) -> i32;
         pub fn rk_image_height(img: *const rk_image) -> i32;
@@ -261,10 +266,25 @@ pub enum Demosaic {
     Aahd,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct DecodeOptions {
     pub half_size: bool,
     pub demosaic: Demosaic,
+    /// Dựng lại kênh bị cắt ở vùng cháy (giá trị có thể vượt 1.0). Tắt = cắt về trắng phẳng.
+    pub reconstruct_highlights: bool,
+}
+
+impl Default for DecodeOptions {
+    fn default() -> Self {
+        DecodeOptions { half_size: false, demosaic: Demosaic::default(), reconstruct_highlights: true }
+    }
+}
+
+/// Dựng lại kênh bị cắt ở vùng cháy, tại chỗ (xem rawka_core.h). `rgb`: camera RGB tuyến tính đã
+/// cân trắng, `clip[c]`: mức bão hoà của kênh c. Trả về số điểm cháy.
+pub fn reconstruct_highlights(rgb: &mut [f32], width: u32, height: u32, clip: [f32; 3]) -> u64 {
+    assert_eq!(rgb.len(), width as usize * height as usize * 3, "kích thước ảnh không khớp");
+    unsafe { ffi::rk_reconstruct_highlights(rgb.as_mut_ptr(), width as i32, height as i32, clip.as_ptr()) as u64 }
 }
 
 /// Ảnh tuyến tính Rec.2020, RGB float xen kẽ.
@@ -304,6 +324,7 @@ pub fn decode_file(path: &str, opts: DecodeOptions) -> Result<(LinearImage, Meta
             Demosaic::Dcb => ffi::RK_DEMOSAIC_DCB,
             Demosaic::Aahd => ffi::RK_DEMOSAIC_AAHD,
         },
+        highlights: if opts.reconstruct_highlights { ffi::RK_HIGHLIGHTS_RECONSTRUCT } else { ffi::RK_HIGHLIGHTS_CLIP },
     };
     // Lõi C++ ghi thẳng vào Vec do Rust cấp (không sao chép lại toàn ảnh).
     unsafe extern "C" fn alloc(ctx: *mut c_void, n: usize) -> *mut f32 {
@@ -601,5 +622,54 @@ mod tests {
     #[test]
     fn decode_missing_file_errors() {
         assert!(decode_file("/khong/ton/tai.cr2", DecodeOptions::default()).is_err());
+    }
+
+    /// Vùng sáng hình tròn: sáng nhất ở tâm, kênh lục (hệ số cân trắng nhỏ nhất) cháy ở 1.0 trước,
+    /// đỏ và lam còn nguyên (mức bão hoà 2.0).
+    fn bright_disk(w: u32, h: u32) -> (Vec<f32>, Vec<f32>) {
+        let (mut truth, mut img) = (Vec::new(), Vec::new());
+        for y in 0..h {
+            for x in 0..w {
+                let (dx, dy) = (x as f32 - w as f32 / 2.0, y as f32 - h as f32 / 2.0);
+                let l = 1.6 * (-(dx * dx + dy * dy) / 300.0).exp() + 0.05;
+                let px = [0.9 * l, 1.0 * l, 0.8 * l];
+                truth.extend_from_slice(&px);
+                img.extend_from_slice(&[px[0].min(2.0), px[1].min(1.0), px[2].min(2.0)]);
+            }
+        }
+        (truth, img)
+    }
+
+    #[test]
+    fn reconstruct_highlights_recovers_clipped_green() {
+        let (w, h) = (64, 64);
+        let (truth, mut img) = bright_disk(w, h);
+        let before = img.clone();
+        let n = reconstruct_highlights(&mut img, w, h, [2.0, 1.0, 2.0]);
+        assert!(n > 0);
+        let centre = ((h / 2 * w + w / 2) * 3) as usize;
+        // Tâm: lục thật 1.65, bị cắt còn 1.0; sau khôi phục phải vượt xa 1.0 và gần giá trị thật.
+        let g = img[centre + 1];
+        assert!(g > 1.4 && g < 1.9, "lục ở tâm = {g} (thật {})", truth[centre + 1]);
+        // Tỉ lệ màu ở tâm gần đúng (không còn ngả hồng/tím do thiếu lục).
+        let (r, b) = (img[centre], img[centre + 2]);
+        assert!((g / r - 1.0 / 0.9).abs() < 0.15, "lục/đỏ = {}", g / r);
+        assert!((g / b - 1.0 / 0.8).abs() < 0.2, "lục/lam = {}", g / b);
+        // Điểm không cháy giữ nguyên; điểm cháy không bao giờ giảm.
+        for (i, (a, o)) in img.iter().zip(&before).enumerate() {
+            assert!(a >= o, "điểm {i} giảm");
+            let px = i / 3 * 3;
+            if before[px + 1] < 0.98 && before[px] < 1.96 && before[px + 2] < 1.96 {
+                assert_eq!(a, o, "điểm không cháy {i} bị đổi");
+            }
+        }
+    }
+
+    #[test]
+    fn reconstruct_highlights_noop_without_clipping() {
+        let mut img: Vec<f32> = (0..16 * 16 * 3).map(|i| (i % 97) as f32 / 200.0).collect();
+        let before = img.clone();
+        assert_eq!(reconstruct_highlights(&mut img, 16, 16, [1.0, 1.0, 1.0]), 0);
+        assert_eq!(img, before);
     }
 }

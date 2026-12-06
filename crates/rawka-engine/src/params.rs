@@ -133,6 +133,10 @@ pub struct EditParams {
     pub nr_chroma: f32,
     /// Thuật toán demosaic (đổi thì phải giải mã lại).
     pub demosaic: DemosaicMethod,
+    /// Dựng lại kênh bị cắt ở vùng cháy khi giải mã (đổi thì phải giải mã lại). Ảnh mới mặc định
+    /// bật; sidecar cũ không có trường này thì là tắt, để ảnh đã chỉnh giữ nguyên như trước.
+    #[serde(default)]
+    pub highlight_reconstruction: bool,
     /// Mặt nạ chỉnh cục bộ (tối đa `MAX_MASKS`).
     pub masks: Vec<Mask>,
 }
@@ -158,6 +162,7 @@ impl Default for EditParams {
             nr_luma: 0.0,
             nr_chroma: 25.0,
             demosaic: DemosaicMethod::default(),
+            highlight_reconstruction: true,
             masks: Vec::new(),
         }
     }
@@ -505,6 +510,11 @@ mod tests {
             serde_json::from_str(r#"{"exposure": 1, "contrast": 20, "lens_correction": true}"#).unwrap();
         assert_eq!(p.highlights, 0.0);
         assert!(p.hsl.is_neutral());
+        // Ảnh đã chỉnh trước khi có khôi phục vùng cháy giữ nguyên như cũ; ảnh mới thì bật.
+        assert!(!p.highlight_reconstruction);
+        assert!(EditParams::default().highlight_reconstruction);
+        let back: EditParams = serde_json::from_str(&serde_json::to_string(&EditParams::default()).unwrap()).unwrap();
+        assert!(back.highlight_reconstruction);
     }
 
     #[test]

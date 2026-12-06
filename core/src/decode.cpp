@@ -76,6 +76,39 @@ int map_err(int code) {
     }
 }
 
+template <class F>
+void parallel_pixels(size_t n, F run) {
+    constexpr size_t kMinPerThread = 1 << 20;
+    size_t threads = std::min<size_t>(std::max(1u, std::thread::hardware_concurrency()), 32);
+    threads = std::max<size_t>(1, std::min(threads, n / kMinPerThread));
+    std::vector<std::thread> pool;
+    const size_t chunk = (n + threads - 1) / threads;
+    for (size_t t = 1; t < threads; ++t) pool.emplace_back(run, std::min(n, t * chunk), std::min(n, (t + 1) * chunk));
+    run(0, std::min(n, chunk));
+    for (auto& th : pool) th.join();
+}
+
+// 16-bit -> float, nhân `scale` (chưa nhân ma trận màu).
+void convert_to_camera(const uint16_t* src, size_t n, float scale, float* dst) {
+    const float k = scale / 65535.0f;
+    parallel_pixels(n, [=](size_t a, size_t b) {
+        for (size_t i = a * 3; i < b * 3; ++i) dst[i] = src[i] * k;
+    });
+}
+
+// Nhân ma trận màu tại chỗ.
+void apply_matrix(float* rgb, size_t n, const float M[9]) {
+    parallel_pixels(n, [=](size_t a, size_t b) {
+        for (size_t i = a; i < b; ++i) {
+            float* p = rgb + i * 3;
+            const float r = p[0], g = p[1], bl = p[2];
+            p[0] = M[0] * r + M[1] * g + M[2] * bl;
+            p[1] = M[3] * r + M[4] * g + M[5] * bl;
+            p[2] = M[6] * r + M[7] * g + M[8] * bl;
+        }
+    });
+}
+
 // Nhân ma trận 3×3 cho từng điểm ảnh 16-bit -> float, chia theo hàng cho nhiều luồng.
 void convert_to_float(const uint16_t* src, int colors, size_t n, const float M[9], float* dst) {
     const float k = 1.0f / 65535.0f;
@@ -91,14 +124,7 @@ void convert_to_float(const uint16_t* src, int colors, size_t n, const float M[9
             for (size_t i = a; i < b; ++i) dst[i * 3] = dst[i * 3 + 1] = dst[i * 3 + 2] = src[i] * k;
         }
     };
-    constexpr size_t kMinPerThread = 1 << 20;
-    size_t threads = std::min<size_t>(std::max(1u, std::thread::hardware_concurrency()), 32);
-    threads = std::max<size_t>(1, std::min(threads, n / kMinPerThread));
-    std::vector<std::thread> pool;
-    const size_t chunk = (n + threads - 1) / threads;
-    for (size_t t = 1; t < threads; ++t) pool.emplace_back(run, std::min(n, t * chunk), std::min(n, (t + 1) * chunk));
-    run(0, std::min(n, chunk));
-    for (auto& th : pool) th.join();
+    parallel_pixels(n, run);
 }
 
 // Giải mã chung cho rk_decode_file và rk_decode_file_alloc.
@@ -122,7 +148,10 @@ int decode_impl(const char* path, const rk_decode_options* opts, rk_alloc_fn all
     p.output_bps = 16;
     p.use_camera_wb = 1;
     p.use_camera_matrix = 1;
-    p.highlight = 0;        // cắt vùng cháy (khôi phục vùng sáng: xem ROADMAP)
+    // Khôi phục vùng cháy: LibRaw không cắt (chế độ 1 = "unclip") và chuẩn hoá cân trắng theo
+    // hệ số lớn nhất, nên mọi kênh vừa trong 16-bit; ta tự nhân lại cho đúng phơi sáng.
+    const bool reconstruct = opts && opts->highlights == RK_HIGHLIGHTS_RECONSTRUCT;
+    p.highlight = reconstruct ? 1 : 0;
     p.half_size = opts && opts->half_size ? 1 : 0;
     int dm = opts ? opts->demosaic : RK_DEMOSAIC_DEFAULT;
     switch (dm) {
@@ -192,6 +221,20 @@ int decode_impl(const char* path, const rk_decode_options* opts, rk_alloc_fn all
         for (int i = 0; i < 9; ++i) out_meta->cam_to_rec2020[i] = M[i];
     }
 
+    // Khôi phục vùng cháy: sau xử lý, pre_mul đã chia cho hệ số lớn nhất (max = 1); kênh c bão hoà
+    // ở 65535·pre_mul[c]. Nhân 1/min(pre_mul) để kênh bão hoà sớm nhất lại ở 1.0 như chế độ cắt.
+    float hl_scale = 1.0f, clip[3] = {1.0f, 1.0f, 1.0f};
+    const bool do_reconstruct = reconstruct && mem->colors == 3;
+    if (do_reconstruct) {
+        float dmin = 1e30f;
+        for (int i = 0; i < 4; ++i)
+            if (c.pre_mul[i] > 0) dmin = std::min(dmin, c.pre_mul[i]);
+        if (dmin > 0 && dmin < 1e30f) {
+            hl_scale = 1.0f / dmin;
+            for (int i = 0; i < 3; ++i) clip[i] = c.pre_mul[i] > 0 ? c.pre_mul[i] * hl_scale : 1.0f;
+        }
+    }
+
     // Đã lấy đủ metadata: giải phóng bộ nhớ của LibRaw trước khi cấp ảnh float.
     lr.reset();
 
@@ -201,7 +244,14 @@ int decode_impl(const char* path, const rk_decode_options* opts, rk_alloc_fn all
         set_err(err, err_len, "hết bộ nhớ khi cấp phát ảnh");
         return RK_ERR_NOMEM;
     }
-    convert_to_float(reinterpret_cast<const uint16_t*>(mem->data), mem->colors, n, M, dst);
+    const auto* px16 = reinterpret_cast<const uint16_t*>(mem->data);
+    if (do_reconstruct) {
+        convert_to_camera(px16, n, hl_scale, dst);
+        rk_reconstruct_highlights(dst, mem->width, mem->height, clip);
+        apply_matrix(dst, n, M);
+    } else {
+        convert_to_float(px16, mem->colors, n, M, dst);
+    }
     *out_w = mem->width;
     *out_h = mem->height;
     return RK_OK;

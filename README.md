@@ -59,6 +59,9 @@ cắt màu bão hoà):
    16-bit. Demosaic mặc định là **RCD** (Ratio Corrected Demosaicing) do Rawka tự cài đặt
    (`core/src/demosaic_rcd.cpp`, đa luồng theo ô, gắn vào LibRaw qua callback `interpolate_bayer`);
    có thể chọn AHD, DCB, DHT, AAHD của LibRaw. X-Trans dùng Markesteijn 3 lượt.
+   **Khôi phục vùng cháy** (`core/src/highlights.cpp`, mặc định bật với ảnh mới): giữ dữ liệu trên
+   mức bão hoà của kênh cháy sớm nhất và dựng lại kênh bị cắt từ hai kênh còn lại cộng sắc độ đo ở
+   viền vùng cháy ("opposed inpainting"); kéo thanh Trắng âm để đưa vùng đó về lại.
 2. **Ma trận màu** (C++, float): camera RGB → sRGB tuyến tính (ma trận của LibRaw, từ
    ColorMatrix của DNG/Adobe) → Rec.2020. Đây là chỗ sẽ cắm hồ sơ **DNG/DCP** (ForwardMatrix,
    HueSatMap, LookTable).

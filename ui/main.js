@@ -27,7 +27,7 @@ const DEFAULTS = Object.freeze({
   // Cắt/xoay, ống kính, chi tiết (giảm nhiễu, demosaic).
   lens_distortion: true, lens_tca: true, lens_vignetting: true,
   geometry: { rotate90: 0, flip_h: false, angle: 0, crop: { x: 0, y: 0, w: 1, h: 1 } },
-  nr_luma: 0, nr_chroma: 25, demosaic: 'rcd',
+  nr_luma: 0, nr_chroma: 25, demosaic: 'rcd', highlight_reconstruction: true,
   // Mặt nạ chỉnh cục bộ (xem masks.js).
   masks: [],
 });
@@ -53,6 +53,7 @@ function setParam(path, value) {
 const GEOMETRY_DEFAULT = DEFAULTS.geometry;
 Object.assign(LABELS, {
   nr_luma: 'Giảm nhiễu', nr_chroma: 'Giảm nhiễu màu', demosaic: 'Demosaic',
+  highlight_reconstruction: 'Khôi phục vùng cháy',
   lens_distortion: 'Méo hình', lens_tca: 'Quang sai màu', lens_vignetting: 'Tối góc',
 });
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -641,10 +642,16 @@ function outputDims(params) {
 // Mặt nạ đang tô lớp phủ (masks.js nạp sau main.js).
 const maskOverlayIndex = () => (typeof maskOverlay === 'function' ? maskOverlay() : null);
 
+// Tuỳ chọn giải mã của ảnh đang mở: giữ nguyên khi xem "trước"/đặt lại, để khỏi giải mã lại.
+const decodeParams = () => ({
+  demosaic: state.params.demosaic,
+  highlight_reconstruction: !!state.params.highlight_reconstruction,
+});
+
 // Tham số gửi đi kết xuất: "trước" giữ hình học để khung không nhảy; chế độ cắt hiện cả khung.
 function renderParams() {
   let p = state.showBefore
-    ? { ...DEFAULTS, geometry: state.params.geometry, demosaic: state.params.demosaic }
+    ? { ...DEFAULTS, geometry: state.params.geometry, ...decodeParams() }
     : state.params;
   if (state.cropMode) p = { ...p, geometry: { ...p.geometry, crop: { x: 0, y: 0, w: 1, h: 1 } } };
   return p;
@@ -1074,7 +1081,7 @@ function renderHistory() {
 // ghép các khoá của preset vào tham số hiện có, nên preset cũ vẫn dùng được khi có thêm tham số mới.
 const GROUPS = {
   wb: ['temperature', 'tint'],
-  detail: ['nr_luma', 'nr_chroma', 'demosaic'],
+  detail: ['nr_luma', 'nr_chroma', 'demosaic', 'highlight_reconstruction'],
   lens: ['lens_correction', 'lens_distortion', 'lens_tca', 'lens_vignetting'],
   geometry: ['geometry'],
   // Mặt nạ gắn với từng ảnh: không lưu vào preset.
@@ -1199,6 +1206,7 @@ function syncDetailControls() {
   $('lens-vignetting').checked = !!p.lens_vignetting;
   for (const id of ['lens-distortion', 'lens-tca', 'lens-vignetting']) $(id).disabled = !p.lens_correction || $('lens').disabled;
   $('demosaic').value = p.demosaic || 'rcd';
+  $('highlight-reconstruction').checked = !!p.highlight_reconstruction;
 }
 
 for (const [id, key] of [['lens-distortion', 'lens_distortion'], ['lens-tca', 'lens_tca'], ['lens-vignetting', 'lens_vignetting']]) {
@@ -1208,6 +1216,14 @@ for (const [id, key] of [['lens-distortion', 'lens_distortion'], ['lens-tca', 'l
     commit(`${LABELS[key]} ${e.target.checked ? 'bật' : 'tắt'}`);
   };
 }
+
+$('highlight-reconstruction').onchange = async (e) => {
+  state.params.highlight_reconstruction = e.target.checked;
+  setBusy(true, 'Đang giải mã lại ảnh…');
+  commit(`${LABELS.highlight_reconstruction} ${e.target.checked ? 'bật' : 'tắt'}`);
+  await render();
+  setBusy(false);
+};
 
 $('demosaic').onchange = async (e) => {
   state.params.demosaic = e.target.value;
@@ -1272,7 +1288,7 @@ function exitCropUi() {
 function showEmpty() {
   exitCropUi();
   state.info = null;
-  state.params = { ...clone(DEFAULTS), demosaic: state.params.demosaic };
+  state.params = { ...clone(DEFAULTS), ...decodeParams() };
   state.history = [];
   state.histIndex = 0;
   hideDetail();
@@ -1375,7 +1391,7 @@ $('btn-open').onclick = pickAndOpen;
 $('btn-open-2').onclick = pickAndOpen;
 $('btn-export').onclick = exportJpeg;
 $('btn-reset').onclick = () => {
-  state.params = { ...clone(DEFAULTS), demosaic: state.params.demosaic };
+  state.params = { ...clone(DEFAULTS), ...decodeParams() };
   syncControls();
   requestRender();
   commit('Đặt lại tất cả');

@@ -3,7 +3,7 @@
 //!   cargo run --release -p rawka-engine --example develop -- ANH.CR3 ra.jpg [--ev 1.0] [--temp 20] [--tint 0]
 //!       [--contrast 30] [--highlights N] [--shadows N] [--whites N] [--blacks N] [--lens]
 //!       [--nr-luma 30] [--nr-chroma 25] [--angle 3] [--rot 1] [--flip]
-//!       [--crop x,y,w,h] [--demosaic rcd|ahd|dht|dcb|aahd] [--crop100 ra_100.png] [--cpu]
+//!       [--crop x,y,w,h] [--demosaic rcd|ahd|dht|dcb|aahd] [--no-hl] [--crop100 ra_100.png] [--cpu]
 use rawka_engine::{
     params::{CropRect, DemosaicMethod, EditParams},
     Engine,
@@ -94,6 +94,7 @@ fn main() {
             }
             "--lens" => p.lens_correction = true,
             "--cpu" => use_gpu = false,
+            "--no-hl" => p.highlight_reconstruction = false,
             other => eprintln!("bỏ qua tham số lạ: {other}"),
         }
         i += 1;

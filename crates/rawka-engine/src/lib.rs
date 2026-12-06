@@ -128,10 +128,23 @@ impl PreviewFrame {
     }
 }
 
+/// Tuỳ chọn giải mã của ảnh đang mở; đổi thì phải giải mã lại.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DecodeSettings {
+    demosaic: DemosaicMethod,
+    highlights: bool,
+}
+
+impl DecodeSettings {
+    fn of(p: &EditParams) -> Self {
+        DecodeSettings { demosaic: p.demosaic, highlights: p.highlight_reconstruction }
+    }
+}
+
 struct Session {
     path: PathBuf,
     meta: Metadata,
-    demosaic: DemosaicMethod,
+    decode: DecodeSettings,
     full: Arc<LinearImage>,
     preview: LinearImage,
     /// Kích thước gốc / kích thước ảnh xem trước.
@@ -258,13 +271,14 @@ fn base_key(p: &EditParams) -> String {
         p.nr_luma,
         p.nr_chroma,
         p.demosaic,
+        p.highlight_reconstruction,
     ))
     .unwrap_or_default()
 }
 
-fn decode(path: &Path, demosaic: DemosaicMethod) -> Result<(LinearImage, Metadata)> {
+fn decode(path: &Path, d: DecodeSettings) -> Result<(LinearImage, Metadata)> {
     let path_str = path.to_str().ok_or_else(|| std::io::Error::other("đường dẫn không phải UTF-8"))?;
-    let opts = DecodeOptions { half_size: false, demosaic: demosaic.to_core() };
+    let opts = DecodeOptions { half_size: false, demosaic: d.demosaic.to_core(), reconstruct_highlights: d.highlights };
     Ok(rawka_sys::decode_file(path_str, opts)?)
 }
 
@@ -318,7 +332,8 @@ impl Engine {
         let sidecar = params::load_sidecar_full(path);
         let params = sidecar.as_ref().map(|s| s.params.clone()).unwrap_or_default();
         let (history, history_index) = sidecar.map(|s| (s.history, s.history_index)).unwrap_or_default();
-        let (full, meta) = decode(path, params.demosaic)?;
+        let settings = DecodeSettings::of(&params.sanitized());
+        let (full, meta) = decode(path, settings)?;
         let decode_ms = t0.elapsed().as_millis();
         let (lens_status, lens_profile) = if !has_lensfun() {
             (LensStatus::Unsupported, None)
@@ -351,8 +366,7 @@ impl Engine {
             history,
             history_index,
         };
-        self.session =
-            Some(Self::make_session(path.to_path_buf(), full, meta, params.demosaic, lens_status, lens_profile));
+        self.session = Some(Self::make_session(path.to_path_buf(), full, meta, settings, lens_status, lens_profile));
         self.gpu_key = None;
         Ok(info)
     }
@@ -361,7 +375,7 @@ impl Engine {
         path: PathBuf,
         full: LinearImage,
         meta: Metadata,
-        demosaic: DemosaicMethod,
+        decode: DecodeSettings,
         lens_status: LensStatus,
         lens_profile: Option<String>,
     ) -> Session {
@@ -371,7 +385,7 @@ impl Engine {
         Session {
             path,
             meta,
-            demosaic,
+            decode,
             full: Arc::new(full),
             preview,
             preview_factor,
@@ -393,18 +407,19 @@ impl Engine {
         self.gpu_key = None;
     }
 
-    /// Giải mã lại nếu thuật toán demosaic thay đổi.
+    /// Giải mã lại nếu tuỳ chọn giải mã (demosaic, khôi phục vùng cháy) thay đổi.
     ///
     /// Ảnh cũ được giải phóng trước khi giải mã lại (như `open`). Nếu giải mã lỗi thì thử khôi
-    /// phục bằng thuật toán cũ; vẫn lỗi thì engine không còn ảnh nào.
-    fn ensure_demosaic(&mut self, m: DemosaicMethod) -> Result<()> {
+    /// phục bằng tuỳ chọn cũ; vẫn lỗi thì engine không còn ảnh nào.
+    fn ensure_decoded(&mut self, p: &EditParams) -> Result<()> {
+        let m = DecodeSettings::of(p);
         let s = self.session.as_ref().ok_or(EngineError::NoImage)?;
-        if s.demosaic == m {
+        if s.decode == m {
             return Ok(());
         }
         let s = self.session.take().ok_or(EngineError::NoImage)?;
         self.gpu_key = None;
-        let (path, old, lens_status, lens_profile) = (s.path, s.demosaic, s.lens_status, s.lens_profile);
+        let (path, old, lens_status, lens_profile) = (s.path, s.decode, s.lens_status, s.lens_profile);
         // Ảnh làm việc cũ có thể còn được giữ bởi một lần xuất file đang chạy (Arc); khi đó
         // bộ nhớ được trả lại lúc xuất xong.
         drop((s.full, s.preview, s.preview_cache, s.detail_cache, s.mask_cache, s.sky_cache));
@@ -418,7 +433,7 @@ impl Engine {
         let (full, meta) = decoded;
         self.session = Some(Self::make_session(path, full, meta, used, lens_status, lens_profile));
         if used != m {
-            return Err(EngineError::Invalid(format!("không giải mã được bằng thuật toán {m:?}")));
+            return Err(EngineError::Invalid(format!("không giải mã được với tuỳ chọn {m:?}")));
         }
         Ok(())
     }
@@ -437,7 +452,7 @@ impl Engine {
     /// Như `render_preview`; `overlay` = chỉ số mặt nạ cần tô lớp phủ đỏ (xem vùng chọn).
     pub fn render_preview_with(&mut self, params: &EditParams, overlay: Option<usize>) -> Result<PreviewFrame> {
         let p = params.sanitized();
-        self.ensure_demosaic(p.demosaic)?;
+        self.ensure_decoded(&p)?;
         let key = base_key(&p);
         let s = self.session.as_mut().ok_or(EngineError::NoImage)?;
         let base = match &s.preview_cache {
@@ -517,7 +532,7 @@ impl Engine {
             return Err(EngineError::Invalid(format!("vùng {w}×{h} @ {scale}")));
         }
         let p = params.sanitized();
-        self.ensure_demosaic(p.demosaic)?;
+        self.ensure_decoded(&p)?;
         let s = self.session.as_mut().ok_or(EngineError::NoImage)?;
         let key = format!("{}|{x:.3},{y:.3},{w},{h},{scale:.6}", base_key(&p));
         let base = match &s.detail_cache {
@@ -566,7 +581,7 @@ impl Engine {
     /// Ảnh gốc + metadata để xuất file mà không giữ khoá Engine (giải mã lại trước nếu
     /// thuật toán demosaic trong `params` khác ảnh đang mở).
     pub fn export_source(&mut self, params: &EditParams) -> Result<ExportSource> {
-        self.ensure_demosaic(params.demosaic)?;
+        self.ensure_decoded(&params.sanitized())?;
         let s = self.session.as_mut().ok_or(EngineError::NoImage)?;
         let noise = if params.nr_luma > 0.0 || params.nr_chroma > 0.0 { s.noise_full() } else { [0.0; 3] };
         let mask_rasters = s.mask_rasters(&params.sanitized());
