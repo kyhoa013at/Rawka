@@ -7,8 +7,9 @@
 //! không chặn giao diện.
 
 use rawka_engine::{
+    history::PackedHistory,
     library::{self, FolderListing, ThumbCache},
-    params::{ColorLabel, EditParams, HistoryEntry},
+    params::{ColorLabel, EditParams},
     presets::{self, Preset},
     Engine, LensStatus, OpenInfo, PreviewFrame,
 };
@@ -110,22 +111,27 @@ async fn lens_status(engine: State<'_, SharedEngine>) -> Result<LensStatus, Stri
     Ok(lock(&engine)?.lens_status())
 }
 
+/// `history`: lịch sử dạng nén (xem rawka_engine::history), giao diện gửi sau mỗi bước chỉnh.
 #[tauri::command]
 async fn save_params(
     params: EditParams,
-    history: Option<Vec<HistoryEntry>>,
+    history: Option<PackedHistory>,
     history_index: Option<usize>,
     engine: State<'_, SharedEngine>,
 ) -> Result<(), String> {
-    let e = lock(&engine)?;
-    match history {
-        Some(h) => {
-            let idx = history_index.unwrap_or(h.len().saturating_sub(1));
-            e.save_params_with_history(&params, h, idx)
+    let engine = Arc::clone(&engine);
+    blocking(move || {
+        let e = lock(&engine)?;
+        match history {
+            Some(h) => {
+                let idx = history_index.unwrap_or(h.len().saturating_sub(1));
+                e.save_params_with_history(&params, h, idx)
+            }
+            None => e.save_params(&params),
         }
-        None => e.save_params(&params),
-    }
-    .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 fn presets_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {

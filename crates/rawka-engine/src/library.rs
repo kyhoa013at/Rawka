@@ -404,7 +404,10 @@ mod tests {
         params::save_sidecar_with_history(
             &b,
             &edited,
-            vec![params::HistoryEntry { label: "Phơi sáng".into(), params: edited.clone() }],
+            crate::history::PackedHistory::from_entries(&[params::HistoryEntry {
+                label: "Phơi sáng".into(),
+                params: edited.clone(),
+            }]),
             0,
         )
         .unwrap();
@@ -437,7 +440,7 @@ mod tests {
 
         // Ghi tham số từ trình chỉnh sửa giữ nguyên sao/nhãn.
         params::save_sidecar(&b, &EditParams { exposure: 2.0, ..Default::default() }).unwrap();
-        params::save_sidecar_with_history(&b, &edited, Vec::new(), 0).unwrap();
+        params::save_sidecar_with_history(&b, &edited, Default::default(), 0).unwrap();
         assert_eq!(params::load_library_meta(&b), LibraryMeta { rating: 4, label: Some(ColorLabel::Red) });
         std::fs::remove_dir_all(&dir).ok();
     }
