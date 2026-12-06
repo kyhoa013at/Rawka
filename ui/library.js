@@ -454,6 +454,8 @@ window.Library = (() => {
     if (t && t.url) { img.src = t.url; img.classList.remove('hidden'); } else { img.removeAttribute('src'); img.classList.add('hidden'); }
     if (ph && !t) loadThumb(ph.path, true);
     $('lib-open').disabled = !ph;
+    $('lib-export').disabled = !targets().length;
+    $('lib-export').textContent = lib.selected.size > 1 ? `Xuất ${lib.selected.size} ảnh…` : 'Xuất ảnh đã chọn…';
     [...$('lib-rate-stars').children].forEach((b, i) => {
       b.classList.toggle('on', !!ph && i < ph.rating);
       b.disabled = !ph;
@@ -614,5 +616,7 @@ window.Library = (() => {
   renderRecent();
   renderAfterView();
 
-  return { setActive, openFolder, renderFilmInto, handleDrop, isActive: () => lib.active };
+  $('lib-export').onclick = () => Exporter.openBatch(targets());
+
+  return { setActive, openFolder, renderFilmInto, handleDrop, isActive: () => lib.active, selection: targets };
 })();

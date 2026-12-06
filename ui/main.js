@@ -1313,20 +1313,10 @@ async function pickAndOpen() {
   if (path) openPath(path);
 }
 
-async function exportJpeg() {
-  if (!state.info) return;
-  const base = state.info.path.replace(/\.[^./\\]+$/, '');
-  const out = await T.dialog.save({ defaultPath: `${base}.jpg`, filters: [{ name: 'JPEG', extensions: ['jpg', 'jpeg'] }] });
-  if (!out) return;
-  setBusy(true, 'Đang xuất JPEG độ phân giải đầy đủ…');
-  try {
-    const ms = await invoke('export_jpeg', { params: state.params, outPath: out, quality: 92 });
-    $('status-render').textContent = `Đã xuất ${out} (${(ms / 1000).toFixed(1)} s)`;
-  } catch (e) {
-    showError('Xuất thất bại', e);
-  } finally {
-    setBusy(false);
-  }
+// Xuất: hộp thoại trong export.js (nạp sau main.js). Ở Thư viện thì xuất các ảnh đã chọn.
+function openExport() {
+  if (window.Library && Library.isActive()) Exporter.openBatch(Library.selection());
+  else Exporter.openSingle();
 }
 
 // ---------- Hiển thị phụ ----------
@@ -1389,7 +1379,7 @@ function showError(title, e) {
 // ---------- Sự kiện ----------
 $('btn-open').onclick = pickAndOpen;
 $('btn-open-2').onclick = pickAndOpen;
-$('btn-export').onclick = exportJpeg;
+$('btn-export').onclick = () => Exporter.openSingle();
 $('btn-reset').onclick = () => {
   state.params = { ...clone(DEFAULTS), ...decodeParams() };
   syncControls();
@@ -1436,7 +1426,7 @@ window.addEventListener('keydown', (e) => {
     if (e.key === ']') { e.preventDefault(); rotate90(1); }
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); pickAndOpen(); }
-  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); exportJpeg(); }
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); openExport(); }
 });
 window.addEventListener('keyup', (e) => { if (e.key === '\\') before(false); });
 

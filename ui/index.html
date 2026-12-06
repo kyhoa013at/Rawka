@@ -16,7 +16,7 @@
     </nav>
     <div class="actions">
       <button id="btn-open" class="primary">Mở ảnh…</button>
-      <button id="btn-export" disabled>Xuất JPEG…</button>
+      <button id="btn-export" disabled title="Xuất ảnh đang chỉnh (Ctrl+Shift+E)">Xuất…</button>
     </div>
   </header>
 
@@ -271,6 +271,7 @@
           <div id="lib-rate-labels" class="lib-labels"></div>
         </div>
         <button id="lib-open" class="primary wide" disabled>Mở trong Chỉnh sửa</button>
+        <button id="lib-export" class="wide" disabled title="Xuất các ảnh đã chọn theo chỉnh sửa đã lưu (Ctrl+Shift+E)">Xuất ảnh đã chọn…</button>
       </section>
       <section class="card">
         <h3>Thông tin</h3>
@@ -292,8 +293,44 @@
     <div class="status"><span id="status-backend"></span><span id="status-render"></span></div>
   </footer>
 
+  <dialog id="export-dialog" class="export-dialog">
+    <form id="exp-form" method="dialog">
+      <h2 id="exp-title">Xuất ảnh</h2>
+      <div id="exp-sub" class="hint"></div>
+      <label class="field">Định dạng
+        <select id="exp-format">
+          <option value="jpeg">JPEG (8-bit)</option>
+          <option value="tiff16">TIFF 16-bit</option>
+        </select>
+      </label>
+      <label class="field" id="exp-quality-row">Chất lượng <span class="exp-q"><input id="exp-quality" type="range" min="50" max="100" step="1" /> <span id="exp-quality-val"></span></span></label>
+      <label class="field">Không gian màu
+        <select id="exp-space">
+          <option value="srgb">sRGB (web, mặc định)</option>
+          <option value="display_p3">Display P3</option>
+          <option value="adobe_rgb">Adobe RGB (in ấn)</option>
+          <option value="pro_photo">ProPhoto RGB</option>
+        </select>
+      </label>
+      <div class="field">
+        <label class="check"><input type="checkbox" id="exp-resize" /> Thu nhỏ, cạnh dài</label>
+        <span><input id="exp-long-edge" type="number" min="16" max="65535" step="1" /> px</span>
+      </div>
+      <div id="exp-hint" class="hint"></div>
+      <div id="exp-progress" class="exp-progress hidden">
+        <progress id="exp-bar" value="0" max="1"></progress>
+        <div id="exp-status" class="hint"></div>
+      </div>
+      <div class="exp-actions">
+        <button id="exp-cancel">Huỷ</button>
+        <button id="exp-go" class="primary">Xuất…</button>
+      </div>
+    </form>
+  </dialog>
+
   <script src="main.js"></script>
   <script src="masks.js"></script>
   <script src="library.js"></script>
+  <script src="export.js"></script>
 </body>
 </html>

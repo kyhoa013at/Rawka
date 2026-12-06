@@ -7,6 +7,7 @@
 //! không chặn giao diện.
 
 use rawka_engine::{
+    export::ExportOptions,
     history::PackedHistory,
     library::{self, FolderListing, ThumbCache},
     params::{ColorLabel, EditParams},
@@ -17,7 +18,7 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::ipc::Response;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 type SharedEngine = Arc<Mutex<Engine>>;
 
@@ -179,10 +180,10 @@ async fn apply_preset_to_files(name: String, paths: Vec<String>, app: tauri::App
 }
 
 #[tauri::command]
-async fn export_jpeg(
+async fn export_image(
     params: EditParams,
     out_path: String,
-    quality: Option<u8>,
+    options: ExportOptions,
     engine: State<'_, SharedEngine>,
 ) -> Result<u128, String> {
     // Lấy ảnh gốc rồi nhả khoá ngay: xem trước vẫn chạy trong lúc xuất.
@@ -193,11 +194,69 @@ async fn export_jpeg(
     };
     blocking(move || {
         let t = std::time::Instant::now();
-        rawka_engine::export_jpeg(&src, &params, &PathBuf::from(out_path), quality.unwrap_or(92))
-            .map_err(|e| e.to_string())?;
+        rawka_engine::export::export(&src, &params, &PathBuf::from(out_path), &options).map_err(|e| e.to_string())?;
         Ok(t.elapsed().as_millis())
     })
     .await
+}
+
+/// Cờ huỷ xuất hàng loạt (kiểm tra giữa hai ảnh).
+static EXPORT_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[derive(Clone, Serialize)]
+struct ExportProgress {
+    done: usize,
+    total: usize,
+    /// File RAW vừa xử lý xong (thành công hay lỗi).
+    path: String,
+}
+
+#[derive(Serialize)]
+struct BatchResult {
+    exported: Vec<String>,
+    /// (đường dẫn, lỗi)
+    failed: Vec<(String, String)>,
+    cancelled: bool,
+    ms: u128,
+}
+
+/// Xuất nhiều file RAW theo sidecar của từng file vào `out_dir`, lần lượt từng ảnh (mỗi ảnh đã
+/// chạy đa luồng). Phát sự kiện "export-progress" sau mỗi ảnh.
+#[tauri::command]
+async fn export_batch(
+    paths: Vec<String>,
+    out_dir: String,
+    options: ExportOptions,
+    app: tauri::AppHandle,
+) -> Result<BatchResult, String> {
+    use std::sync::atomic::Ordering;
+    EXPORT_CANCEL.store(false, Ordering::SeqCst);
+    blocking(move || {
+        let t = std::time::Instant::now();
+        let dir = PathBuf::from(&out_dir);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let mut res = BatchResult { exported: Vec::new(), failed: Vec::new(), cancelled: false, ms: 0 };
+        let total = paths.len();
+        for (k, p) in paths.into_iter().enumerate() {
+            if EXPORT_CANCEL.load(Ordering::SeqCst) {
+                res.cancelled = true;
+                break;
+            }
+            match rawka_engine::export::export_file(&PathBuf::from(&p), &dir, &options) {
+                Ok(out) => res.exported.push(out.to_string_lossy().into_owned()),
+                Err(e) => res.failed.push((p.clone(), e.to_string())),
+            }
+            let _ = app.emit("export-progress", ExportProgress { done: k + 1, total, path: p });
+        }
+        res.ms = t.elapsed().as_millis();
+        Ok(res)
+    })
+    .await
+}
+
+#[tauri::command]
+fn cancel_export() {
+    EXPORT_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 // ---------- Thư viện ảnh ----------
@@ -291,7 +350,9 @@ fn main() {
             save_preset,
             delete_preset,
             apply_preset_to_files,
-            export_jpeg,
+            export_image,
+            export_batch,
+            cancel_export,
             library_home,
             library_scan,
             library_thumb,

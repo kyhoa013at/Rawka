@@ -27,6 +27,8 @@
   học máy); đảo ngược, giới hạn theo độ sáng, lượng; mỗi mặt nạ có phơi sáng, nhiệt độ, tint, tương
   phản, vùng sáng/tối, bão hoà. Toạ độ mặt nạ theo ảnh nguồn nên cắt/xoay sau vẫn bám đúng chỗ.
   Chạy trên GPU (xem trước), CPU (xem 100%, xuất) với test đối chiếu; lớp phủ đỏ xem vùng chọn (phím O).
+- Xuất JPEG / TIFF 16-bit, sRGB / Display P3 / Adobe RGB / ProPhoto, thu nhỏ theo cạnh dài, xuất
+  hàng loạt từ Thư viện (có tiến độ, huỷ được).
 - Khôi phục vùng cháy khi giải mã (opposed inpainting), bật/tắt trong thẻ Chi tiết; ảnh chỉnh từ
   trước giữ nguyên chế độ cắt.
 
@@ -45,6 +47,6 @@
 7. **Thư viện ảnh** (đã có bản đầu: duyệt thư mục, lưới thumbnail từ JPEG nhúng có bộ đệm, sao, nhãn
    màu trong sidecar, lọc, sắp xếp). Còn: catalog SQLite để tìm trên nhiều thư mục, cờ chọn/loại,
    thumbnail áp cả chỉnh màu, đọc sao từ XMP/máy ảnh.
-8. **Xuất**: TIFF 16-bit, Display P3/Adobe RGB, đổi kích thước, xuất hàng loạt.
+8. **Xuất**: siêu dữ liệu EXIF/XMP trong file xuất; làm nét khi thu nhỏ; xuất song song nhiều ảnh.
 9. **Bộ nhớ**: lưu ảnh làm việc dạng f16 hoặc theo ô để xử lý ảnh 60–100 MP.
 10. **CI Windows** (vcpkg) và đóng gói ký số.

@@ -127,14 +127,28 @@ int rk_lens_correct_region(const float* src, int32_t sx, int32_t sy, int32_t sw,
 /* 1 nếu bản build có Lensfun. */
 int rk_has_lensfun(void);
 
+/* Không gian màu đầu ra khi xuất file. */
+#define RK_SPACE_SRGB 0
+#define RK_SPACE_DISPLAY_P3 1
+#define RK_SPACE_ADOBE_RGB 2
+#define RK_SPACE_PROPHOTO 3
+
 /*
- * Chuyển Rec.2020 tuyến tính (float, đã tone-map về 0..1) sang sRGB 8-bit
- * bằng LittleCMS. dst có pixel_count*3 byte.
+ * Chuyển Rec.2020 tuyến tính (float, đã tone-map; kẹp về 0..1) sang không gian `space`
+ * (RK_SPACE_*) bằng LittleCMS, colorimetric tương đối. bits = 8 (dst: pixel_count*3 byte) hoặc
+ * 16 (dst: pixel_count*3 uint16_t, thứ tự byte của máy). An toàn khi gọi song song.
  */
+int rk_rec2020_to_output(const float* src, void* dst, size_t pixel_count, int32_t space, int32_t bits,
+                         char* err, size_t err_len);
+
+/* Như rk_rec2020_to_output với sRGB 8-bit. */
 int rk_rec2020_to_srgb8(const float* src, uint8_t* dst, size_t pixel_count,
                         char* err, size_t err_len);
 
-/* Ghi hồ sơ ICC sRGB vào buf. Trả về số byte cần (gọi với buf=NULL để hỏi kích thước). */
+/* Ghi hồ sơ ICC của không gian `space` vào buf. Trả về số byte cần (gọi với buf=NULL để hỏi
+ * kích thước), 0 nếu `space` không hợp lệ. Ngày trong header cố định để file xuất ổn định. */
+size_t rk_output_icc(int32_t space, uint8_t* buf, size_t cap);
+/* = rk_output_icc(RK_SPACE_SRGB, ...) */
 size_t rk_srgb_icc(uint8_t* buf, size_t cap);
 
 /*

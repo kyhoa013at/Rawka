@@ -7,6 +7,7 @@
 //! - `Engine`: phiên làm việc với một ảnh (mở, xem trước, xuất)
 
 pub mod denoise;
+pub mod export;
 pub mod geometry;
 pub mod gpu;
 pub mod history;
@@ -16,6 +17,7 @@ pub mod params;
 pub mod pipeline;
 pub mod presets;
 pub mod render;
+mod tiff;
 
 use denoise::NoiseSigma;
 use history::PackedHistory;
@@ -36,10 +38,6 @@ pub use rawka_sys::{has_lensfun, version as core_version};
 pub const PREVIEW_MAX_EDGE: u32 = 2048;
 /// Giới hạn số điểm ảnh của một vùng xem chi tiết (tránh yêu cầu vô lý từ giao diện).
 pub const REGION_MAX_PIXELS: u64 = 24_000_000;
-/// Số hàng mỗi dải khi xuất file (giới hạn bộ nhớ đệm của giảm nhiễu/sửa ống kính).
-const EXPORT_STRIP_ROWS: u32 = 512;
-/// Số điểm ảnh mỗi khối chuyển màu song song khi xuất.
-const CMS_CHUNK_PIXELS: usize = 32 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -578,6 +576,12 @@ impl Engine {
         export_jpeg(&src, params, out, quality)
     }
 
+    /// Xuất file theo `opts` (định dạng, không gian màu, kích thước).
+    pub fn export(&mut self, params: &EditParams, out: &Path, opts: &export::ExportOptions) -> Result<()> {
+        let src = self.export_source(params)?;
+        export::export(&src, params, out, opts)
+    }
+
     /// Ảnh gốc + metadata để xuất file mà không giữ khoá Engine (giải mã lại trước nếu
     /// thuật toán demosaic trong `params` khác ảnh đang mở).
     pub fn export_source(&mut self, params: &EditParams) -> Result<ExportSource> {
@@ -602,56 +606,9 @@ pub struct ExportSource {
     pub mask_rasters: Vec<Option<Arc<MaskRaster>>>,
 }
 
-/// Xử lý ảnh đầy đủ theo dải rồi ghi JPEG.
+/// Xuất JPEG sRGB kích thước đầy đủ (xem `export::export` cho các tuỳ chọn khác).
 pub fn export_jpeg(src: &ExportSource, params: &EditParams, out: &Path, quality: u8) -> Result<()> {
-    let p = params.sanitized();
-    let full = &src.full;
-    let (ow, oh) = geometry::output_dims(full.width, full.height, &p.geometry);
-    if ow > u16::MAX as u32 || oh > u16::MAX as u32 {
-        return Err(EngineError::Invalid(format!("JPEG tối đa 65535 điểm mỗi cạnh, ảnh là {ow}×{oh}")));
-    }
-    let consts = DevelopConstants::from_sanitized(&p);
-    let gm = geometry::GeomMap::new(full.width, full.height, &p.geometry);
-    let locals = Locals::new(&p.masks, full.width, full.height, &src.mask_rasters, None);
-    let lvl = Level { img: full, factor: 1.0, noise: src.noise };
-    let mut srgb = vec![0u8; ow as usize * oh as usize * 3];
-    for (k, chunk) in srgb.chunks_mut(ow as usize * 3 * EXPORT_STRIP_ROWS as usize).enumerate() {
-        let rows = (chunk.len() / (ow as usize * 3)) as u32;
-        let region = Region { x: 0.0, y: (k as u32 * EXPORT_STRIP_ROWS) as f64, out_w: ow, out_h: rows, scale: 1.0 };
-        let mut lin = render::render_linear(&lvl, full.width, full.height, &src.meta, &p, region)?;
-        if locals.is_empty() {
-            lin.data.par_chunks_mut(3).for_each(|px| {
-                let d = consts.apply([px[0], px[1], px[2]]);
-                px.copy_from_slice(&d);
-            });
-        } else {
-            let map = PixelMap::for_region(&gm, 0.0, region.y, 1.0);
-            lin.data.par_chunks_mut(ow as usize * 3).enumerate().for_each(|(j, row)| {
-                for (i, px) in row.chunks_mut(3).enumerate() {
-                    let (sx, sy) = map.at(i, j);
-                    let (d, _) = consts.apply_local([px[0], px[1], px[2]], &locals, sx, sy);
-                    px.copy_from_slice(&d);
-                }
-            });
-        }
-        // LittleCMS chạy đơn luồng trong mỗi lời gọi: chia dải thành khối cho nhiều luồng
-        // (trước đây khâu này chiếm ~70% thời gian xuất).
-        lin.data
-            .par_chunks(CMS_CHUNK_PIXELS * 3)
-            .zip(chunk.par_chunks_mut(CMS_CHUNK_PIXELS * 3))
-            .try_for_each(|(s, d)| rawka_sys::rec2020_to_srgb8_into(s, d))?;
-    }
-
-    // jpeg-encoder (SIMD) nhanh hơn bộ mã hoá của crate `image` ~40% với cùng chất lượng
-    // (PSNR ngang nhau), file lớn hơn ~2,5%. Không giảm mẫu màu (4:4:4) như trước.
-    let file = std::fs::File::create(out)?;
-    let mut writer = std::io::BufWriter::new(file);
-    let mut enc = jpeg_encoder::Encoder::new(&mut writer, quality.clamp(1, 100));
-    enc.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
-    enc.add_icc_profile(&rawka_sys::srgb_icc())?;
-    enc.encode(&srgb, ow as u16, oh as u16, jpeg_encoder::ColorType::Rgb)?;
-    std::io::Write::flush(&mut writer)?;
-    Ok(())
+    export::export(src, params, out, &export::ExportOptions { quality, ..Default::default() })
 }
 
 /// Thu nhỏ bằng lọc hộp (trung bình vùng) sao cho cạnh dài <= max_edge.

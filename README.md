@@ -80,7 +80,10 @@ cắt màu bão hoà):
      (đường cong tham số, ép đơn điệu) rồi đường cong RGB và R/G/B (spline Fritsch–Carlson);
    - **HSL** 8 dải trong Oklab: xoay sắc, bão hoà, độ sáng; màu gần xám không bị ảnh hưởng.
 7. **Đầu ra**: xem trước = ma trận Rec.2020→sRGB + OETF sRGB trên GPU; xuất file = LittleCMS
-   (Rec.2020 tuyến tính → sRGB 8-bit), JPEG có nhúng ICC sRGB.
+   (Rec.2020 tuyến tính → sRGB / Display P3 / Adobe RGB / ProPhoto, 8 hoặc 16 bit, có nhúng ICC),
+   JPEG 4:4:4 hoặc TIFF 16-bit (Deflate + predictor, ghi theo dải), tuỳ chọn thu nhỏ theo cạnh dài
+   (lọc hộp ảnh tuyến tính rồi kết xuất ở tỉ lệ đích). Xuất hàng loạt các ảnh chọn trong Thư viện,
+   mỗi ảnh theo sidecar của nó (`export::export_file`).
 
 Bước 3–5 đi qua một hàm chung `render::render_linear(mức nguồn, vùng đầu ra)`: ảnh xem trước
 (cạnh dài ≤ 2048 px, nguồn là ảnh thu nhỏ), vùng xem 100% (nguồn là ảnh gốc) và file xuất

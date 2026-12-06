@@ -161,6 +161,16 @@ pub mod ffi {
             err_len: usize,
         ) -> c_int;
         pub fn rk_srgb_icc(buf: *mut u8, cap: usize) -> usize;
+        pub fn rk_rec2020_to_output(
+            src: *const f32,
+            dst: *mut std::ffi::c_void,
+            pixel_count: usize,
+            space: i32,
+            bits: i32,
+            err: *mut c_char,
+            err_len: usize,
+        ) -> c_int;
+        pub fn rk_output_icc(space: i32, buf: *mut u8, cap: usize) -> usize;
         pub fn rk_read_thumbnail(
             path: *const c_char,
             min_edge: i32,
@@ -494,12 +504,67 @@ pub fn rec2020_to_srgb8_into(src: &[f32], dst: &mut [u8]) -> Result<(), CoreErro
 
 /// Hồ sơ ICC sRGB để nhúng vào file xuất.
 pub fn srgb_icc() -> Vec<u8> {
-    let size = unsafe { ffi::rk_srgb_icc(std::ptr::null_mut(), 0) };
+    output_icc(OutputSpace::Srgb)
+}
+
+/// Không gian màu của file xuất.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutputSpace {
+    #[default]
+    Srgb,
+    DisplayP3,
+    AdobeRgb,
+    ProPhoto,
+}
+
+impl OutputSpace {
+    fn code(self) -> i32 {
+        match self {
+            OutputSpace::Srgb => 0,
+            OutputSpace::DisplayP3 => 1,
+            OutputSpace::AdobeRgb => 2,
+            OutputSpace::ProPhoto => 3,
+        }
+    }
+}
+
+/// Hồ sơ ICC của `space` để nhúng vào file xuất.
+pub fn output_icc(space: OutputSpace) -> Vec<u8> {
+    let size = unsafe { ffi::rk_output_icc(space.code(), std::ptr::null_mut(), 0) };
     let mut buf = vec![0u8; size];
     if size > 0 {
-        unsafe { ffi::rk_srgb_icc(buf.as_mut_ptr(), size) };
+        unsafe { ffi::rk_output_icc(space.code(), buf.as_mut_ptr(), size) };
     }
     buf
+}
+
+fn to_output(
+    src: &[f32],
+    dst: *mut std::ffi::c_void,
+    dst_len: usize,
+    space: OutputSpace,
+    bits: i32,
+) -> Result<(), CoreError> {
+    let n = src.len() / 3;
+    if dst_len != n * 3 {
+        return Err(CoreError { code: ffi::RK_ERR_ARG, message: "kích thước bộ đệm không khớp".into() });
+    }
+    let mut err = ErrBuf::new();
+    let rc = unsafe { ffi::rk_rec2020_to_output(src.as_ptr(), dst, n, space.code(), bits, err.ptr(), 512) };
+    if rc != ffi::RK_OK {
+        return Err(err.into_error(rc));
+    }
+    Ok(())
+}
+
+/// Rec.2020 tuyến tính (0..1) -> `space` 8-bit (cùng số điểm ảnh). An toàn khi gọi song song.
+pub fn rec2020_to_output8_into(src: &[f32], dst: &mut [u8], space: OutputSpace) -> Result<(), CoreError> {
+    to_output(src, dst.as_mut_ptr().cast(), dst.len(), space, 8)
+}
+
+/// Rec.2020 tuyến tính (0..1) -> `space` 16-bit (cùng số điểm ảnh). An toàn khi gọi song song.
+pub fn rec2020_to_output16_into(src: &[f32], dst: &mut [u16], space: OutputSpace) -> Result<(), CoreError> {
+    to_output(src, dst.as_mut_ptr().cast(), dst.len(), space, 16)
 }
 
 /// Thông tin đọc nhanh từ file RAW cho thư viện ảnh (không giải mã dữ liệu cảm biến).
@@ -663,6 +728,34 @@ mod tests {
                 assert_eq!(a, o, "điểm không cháy {i} bị đổi");
             }
         }
+    }
+
+    #[test]
+    fn output_spaces() {
+        let spaces = [OutputSpace::Srgb, OutputSpace::DisplayP3, OutputSpace::AdobeRgb, OutputSpace::ProPhoto];
+        // Trắng -> trắng, đen -> đen ở mọi không gian, cả 8 và 16 bit.
+        let src = [1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let mut greens = Vec::new();
+        for sp in spaces {
+            let icc = output_icc(sp);
+            assert!(icc.len() > 128 && &icc[36..40] == b"acsp", "{sp:?}");
+            assert_eq!(output_icc(sp), icc, "ICC phải ổn định giữa các lần gọi");
+            let mut d8 = [0u8; 9];
+            rec2020_to_output8_into(&src, &mut d8, sp).unwrap();
+            let mut d16 = [0u16; 9];
+            rec2020_to_output16_into(&src, &mut d16, sp).unwrap();
+            assert!(d8[..3].iter().all(|v| *v >= 254) && d8[3..6].iter().all(|v| *v <= 1), "{sp:?} {d8:?}");
+            assert!(d16[..3].iter().all(|v| *v >= 65000) && d16[3..6].iter().all(|v| *v <= 300), "{sp:?} {d16:?}");
+            greens.push(d16[6..9].to_vec());
+        }
+        // Lục Rec.2020 nằm ngoài sRGB: không gian càng rộng thì lục càng ít bị "bão hoà" (R, B
+        // của nó càng nhỏ so với sRGB bị cắt), ProPhoto chứa gần trọn.
+        assert_eq!(rec2020_to_srgb8(&src).unwrap(), {
+            let mut d = vec![0u8; 9];
+            rec2020_to_output8_into(&src, &mut d, OutputSpace::Srgb).unwrap();
+            d
+        });
+        assert!(greens[1][1] > 60000 && greens[3][1] < greens[0][1], "{greens:?}");
     }
 
     #[test]
