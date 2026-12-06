@@ -4,3 +4,6 @@
 *.rawka.json.tmp
 .DS_Store
 Thumbs.db
+
+# Cấu hình riêng của trình soạn thảo
+.vscode/
