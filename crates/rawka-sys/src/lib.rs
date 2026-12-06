@@ -3,7 +3,7 @@
 //! API C nhỏ nên được khai báo bằng tay (không cần bindgen/libclang khi build,
 //! giúp build trên Windows đơn giản hơn). Khi đổi header, cập nhật file này.
 
-use std::ffi::{c_char, c_int, CStr, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fmt;
 
 pub mod ffi {
@@ -37,6 +37,10 @@ pub mod ffi {
     pub struct rk_image {
         _private: [u8; 0],
     }
+
+    /// Cấp bộ đệm `n` float cho ảnh giải mã (xem rk_decode_file_alloc).
+    #[allow(non_camel_case_types)]
+    pub type rk_alloc_fn = unsafe extern "C" fn(ctx: *mut c_void, n: usize) -> *mut f32;
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -86,6 +90,17 @@ pub mod ffi {
             path_utf8: *const c_char,
             opts: *const rk_decode_options,
             out_image: *mut *mut rk_image,
+            out_meta: *mut rk_metadata,
+            err: *mut c_char,
+            err_len: usize,
+        ) -> c_int;
+        pub fn rk_decode_file_alloc(
+            path_utf8: *const c_char,
+            opts: *const rk_decode_options,
+            alloc: rk_alloc_fn,
+            alloc_ctx: *mut c_void,
+            out_width: *mut i32,
+            out_height: *mut i32,
             out_meta: *mut rk_metadata,
             err: *mut c_char,
             err_len: usize,
@@ -299,25 +314,43 @@ pub fn decode_file(path: &str, opts: DecodeOptions) -> Result<(LinearImage, Meta
             Demosaic::Aahd => ffi::RK_DEMOSAIC_AAHD,
         },
     };
-    let mut img: *mut ffi::rk_image = std::ptr::null_mut();
+    // Lõi C++ ghi thẳng vào Vec do Rust cấp (không sao chép lại toàn ảnh).
+    unsafe extern "C" fn alloc(ctx: *mut c_void, n: usize) -> *mut f32 {
+        // SAFETY: ctx là &mut Vec<f32> truyền vào dưới đây, chỉ dùng trong lời gọi này.
+        let buf = unsafe { &mut *(ctx as *mut Vec<f32>) };
+        if buf.try_reserve_exact(n).is_err() {
+            return std::ptr::null_mut();
+        }
+        buf.as_mut_ptr()
+    }
+    let mut buf: Vec<f32> = Vec::new();
+    let (mut w, mut h) = (0i32, 0i32);
     // SAFETY: rk_metadata là POD, toàn 0 là hợp lệ.
     let mut meta: ffi::rk_metadata = unsafe { std::mem::zeroed() };
     let mut err = ErrBuf::new();
-    let rc = unsafe { ffi::rk_decode_file(cpath.as_ptr(), &copts, &mut img, &mut meta, err.ptr(), 512) };
-    if rc != ffi::RK_OK || img.is_null() {
+    let rc = unsafe {
+        ffi::rk_decode_file_alloc(
+            cpath.as_ptr(),
+            &copts,
+            alloc,
+            &mut buf as *mut Vec<f32> as *mut c_void,
+            &mut w,
+            &mut h,
+            &mut meta,
+            err.ptr(),
+            512,
+        )
+    };
+    if rc != ffi::RK_OK {
         return Err(err.into_error(rc));
     }
-    // Sao chép sang Vec của Rust rồi giải phóng bộ nhớ phía C++.
-    let image = unsafe {
-        let w = ffi::rk_image_width(img).max(0) as u32;
-        let h = ffi::rk_image_height(img).max(0) as u32;
-        let ptr = ffi::rk_image_data(img);
-        let len = w as usize * h as usize * 3;
-        let data = std::slice::from_raw_parts(ptr, len).to_vec();
-        ffi::rk_image_free(img);
-        LinearImage { width: w, height: h, data }
-    };
-    Ok((image, meta.into()))
+    let len = w.max(0) as usize * h.max(0) as usize * 3;
+    if buf.capacity() < len {
+        return Err(CoreError { code: ffi::RK_ERR_DECODE, message: "lõi không cấp bộ đệm ảnh".into() });
+    }
+    // SAFETY: khi trả RK_OK, lõi đã ghi đủ w*h*3 float vào bộ đệm (xem rawka_core.h).
+    unsafe { buf.set_len(len) };
+    Ok((LinearImage { width: w as u32, height: h as u32, data: buf }, meta.into()))
 }
 
 /// Kết quả sửa lỗi ống kính.

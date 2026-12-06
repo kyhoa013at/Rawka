@@ -4,7 +4,8 @@
 //! ghép (merge) các khoá đó vào tham số hiện có, đệ quy với đối tượng lồng nhau, nên preset cũ
 //! vẫn dùng được khi `EditParams` có thêm trường mới.
 
-use crate::params::{self, EditParams, HistoryEntry, Sidecar};
+use crate::history::PackedHistory;
+use crate::params::{self, EditParams, Sidecar};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -94,15 +95,15 @@ pub fn apply_to_file(raw_path: &Path, preset: &Preset) -> std::io::Result<()> {
     let sc = params::load_sidecar_full(raw_path);
     let (base, mut history, idx, lib) = match sc {
         Some(s) => (s.params, s.history, s.history_index, s.library),
-        None => (EditParams::default(), Vec::new(), 0, Default::default()),
+        None => (EditParams::default(), PackedHistory::default(), 0, Default::default()),
     };
     if history.is_empty() {
-        history.push(HistoryEntry { label: "Mở ảnh".into(), params: base.clone() });
+        history.push("Mở ảnh", &base);
     } else {
         history.truncate(idx + 1);
     }
     let next = merge(&base, &preset.params);
-    history.push(HistoryEntry { label: format!("Preset: {}", preset.name), params: next.clone() });
+    history.push(format!("Preset: {}", preset.name), &next);
     let idx = history.len() - 1;
     params::write_sidecar(raw_path, &Sidecar::new(next, history, idx).with_library(lib))
 }
@@ -147,7 +148,7 @@ mod tests {
         let sc = params::load_sidecar_full(&raw).unwrap();
         assert_eq!(sc.params.temperature, 25.0);
         assert_eq!(sc.history.len(), 2);
-        assert_eq!(sc.history[1].label, "Preset: Ấm áp / chiều");
+        assert_eq!(sc.history.entries[1].label, "Preset: Ấm áp / chiều");
         assert_eq!(sc.history_index, 1);
         // File không tồn tại -> lỗi, không tạo sidecar.
         assert!(apply_to_file(&dir.join("khong_co.NEF"), &p).is_err());

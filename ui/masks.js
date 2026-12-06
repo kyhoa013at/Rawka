@@ -96,7 +96,8 @@ const evPos = (e) => { const r = viewer.getBoundingClientRect(); return [e.clien
 // ---------- Sửa tham số mặt nạ (bất biến, giống setParam) ----------
 function setMask(i, fn) {
   const list = masks().slice();
-  list[i] = fn(clone(list[i]));
+  // Không sao chép từng điểm của nét cọ ở mỗi lần kéo chuột (cloneMask dùng chung `strokes`).
+  list[i] = fn(cloneMask(list[i]));
   state.params = { ...state.params, masks: list };
 }
 function getPath(o, path) { return path.split('.').reduce((a, k) => (a == null ? a : a[k]), o); }

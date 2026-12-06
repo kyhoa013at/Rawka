@@ -67,6 +67,16 @@ int rk_decode_file(const char* path_utf8, const rk_decode_options* opts,
                    rk_image** out_image, rk_metadata* out_meta,
                    char* err, size_t err_len);
 
+/*
+ * Như rk_decode_file nhưng ghi ảnh vào bộ đệm do người gọi cấp, tránh một lần sao chép toàn
+ * ảnh (ảnh 45 MP dạng float ~540 MB). `alloc(ctx, n)` phải trả con trỏ tới ít nhất n float (hoặc
+ * NULL nếu hết bộ nhớ); được gọi đúng một lần, sau khi dữ liệu RAW đã giải mã và LibRaw đã
+ * giải phóng bộ nhớ của nó. Khi trả RK_OK, bộ đệm chứa *out_width × *out_height × 3 float.
+ */
+typedef float* (*rk_alloc_fn)(void* ctx, size_t n_floats);
+int rk_decode_file_alloc(const char* path_utf8, const rk_decode_options* opts, rk_alloc_fn alloc, void* alloc_ctx,
+                         int32_t* out_width, int32_t* out_height, rk_metadata* out_meta, char* err, size_t err_len);
+
 void rk_image_free(rk_image* img);
 int32_t rk_image_width(const rk_image* img);
 int32_t rk_image_height(const rk_image* img);

@@ -9,6 +9,7 @@
 pub mod denoise;
 pub mod geometry;
 pub mod gpu;
+pub mod history;
 pub mod library;
 pub mod masks;
 pub mod params;
@@ -17,8 +18,9 @@ pub mod presets;
 pub mod render;
 
 use denoise::NoiseSigma;
+use history::PackedHistory;
 use masks::{Locals, MaskKind, MaskRaster, PixelMap, Up};
-use params::{DemosaicMethod, EditParams, HistoryEntry};
+use params::{DemosaicMethod, EditParams};
 use pipeline::DevelopConstants;
 use rawka_sys::{DecodeOptions, LinearImage, Metadata};
 use rayon::prelude::*;
@@ -85,8 +87,8 @@ pub struct OpenInfo {
     pub lens_status: LensStatus,
     /// Tên ống kính khớp trong cơ sở dữ liệu Lensfun.
     pub lens_profile: Option<String>,
-    /// Lịch sử chỉnh sửa đọc từ sidecar (rỗng nếu chưa có).
-    pub history: Vec<HistoryEntry>,
+    /// Lịch sử chỉnh sửa đọc từ sidecar (rỗng nếu chưa có), dạng nén.
+    pub history: PackedHistory,
     pub history_index: usize,
 }
 
@@ -120,13 +122,6 @@ struct Session {
 }
 
 const MASK_CACHE_MAX: usize = 32;
-
-fn hash_of<T: std::hash::Hash + ?Sized>(v: &T) -> u64 {
-    use std::hash::{DefaultHasher, Hasher};
-    let mut h = DefaultHasher::new();
-    v.hash(&mut h);
-    h.finish()
-}
 
 impl Session {
     fn noise_full(&mut self) -> NoiseSigma {
@@ -172,9 +167,16 @@ impl Session {
                 continue;
             }
             let sky = m.kind == MaskKind::Sky;
-            let base_key = (fw, fh, sky, sky && m.invert, if sky { Some(format!("{up:?}")) } else { None });
-            let key_of =
-                |strokes: &[masks::Stroke]| hash_of(&(&base_key, serde_json::to_string(strokes).unwrap_or_default()));
+            let base_key = (fw, fh, sky, sky && m.invert, if sky { Some(up) } else { None });
+            // Băm thẳng bit của toạ độ: hàm này chạy mỗi khung xem trước, không nên tuần tự hoá JSON.
+            let key_of = |strokes: &[masks::Stroke]| {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut h = DefaultHasher::new();
+                base_key.hash(&mut h);
+                h.write_usize(strokes.len());
+                strokes.iter().for_each(|st| st.hash_into(&mut h));
+                h.finish()
+            };
             let n = m.strokes.len();
             let full_key = key_of(&m.strokes);
             if let Some(r) = self.mask_cache.get(&full_key) {
@@ -271,7 +273,11 @@ impl Engine {
 
     /// Mở file RAW: giải mã toàn bộ (theo thuật toán demosaic trong sidecar), tạo ảnh xem
     /// trước, tra hồ sơ ống kính.
+    ///
+    /// Ảnh đang mở được giải phóng **trước** khi giải mã (ảnh 45 MP dạng float ~540 MB; giữ cả
+    /// hai thì đỉnh bộ nhớ gấp đôi). Vì vậy nếu giải mã lỗi, engine không còn ảnh nào.
     pub fn open(&mut self, path: &Path) -> Result<OpenInfo> {
+        self.close();
         let t0 = std::time::Instant::now();
         let sidecar = params::load_sidecar_full(path);
         let params = sidecar.as_ref().map(|s| s.params.clone()).unwrap_or_default();
@@ -345,16 +351,39 @@ impl Engine {
         }
     }
 
+    /// Đóng ảnh đang mở, giải phóng ảnh gốc, ảnh xem trước và các cache.
+    pub fn close(&mut self) {
+        self.session = None;
+        self.gpu_key = None;
+    }
+
     /// Giải mã lại nếu thuật toán demosaic thay đổi.
+    ///
+    /// Ảnh cũ được giải phóng trước khi giải mã lại (như `open`). Nếu giải mã lỗi thì thử khôi
+    /// phục bằng thuật toán cũ; vẫn lỗi thì engine không còn ảnh nào.
     fn ensure_demosaic(&mut self, m: DemosaicMethod) -> Result<()> {
         let s = self.session.as_ref().ok_or(EngineError::NoImage)?;
         if s.demosaic == m {
             return Ok(());
         }
-        let (full, meta) = decode(&s.path, m)?;
         let s = self.session.take().ok_or(EngineError::NoImage)?;
-        self.session = Some(Self::make_session(s.path, full, meta, m, s.lens_status, s.lens_profile));
         self.gpu_key = None;
+        let (path, old, lens_status, lens_profile) = (s.path, s.demosaic, s.lens_status, s.lens_profile);
+        // Ảnh làm việc cũ có thể còn được giữ bởi một lần xuất file đang chạy (Arc); khi đó
+        // bộ nhớ được trả lại lúc xuất xong.
+        drop((s.full, s.preview, s.preview_cache, s.detail_cache, s.mask_cache, s.sky_cache));
+        let (decoded, used) = match decode(&path, m) {
+            Ok(d) => (d, m),
+            Err(e) => {
+                log::warn!("giải mã lại bằng {m:?} lỗi: {e}; khôi phục {old:?}");
+                (decode(&path, old)?, old)
+            }
+        };
+        let (full, meta) = decoded;
+        self.session = Some(Self::make_session(path, full, meta, used, lens_status, lens_profile));
+        if used != m {
+            return Err(EngineError::Invalid(format!("không giải mã được bằng thuật toán {m:?}")));
+        }
         Ok(())
     }
 
@@ -371,7 +400,7 @@ impl Engine {
 
     /// Như `render_preview`; `overlay` = chỉ số mặt nạ cần tô lớp phủ đỏ (xem vùng chọn).
     pub fn render_preview_with(&mut self, params: &EditParams, overlay: Option<usize>) -> Result<PreviewFrame> {
-        let p = params.clone().sanitized();
+        let p = params.sanitized();
         self.ensure_demosaic(p.demosaic)?;
         let key = base_key(&p);
         let s = self.session.as_mut().ok_or(EngineError::NoImage)?;
@@ -398,7 +427,7 @@ impl Engine {
                 img
             }
         };
-        let consts = DevelopConstants::from_params(&p);
+        let consts = DevelopConstants::from_sanitized(&p);
         let (fw, fh) = (s.full.width, s.full.height);
         let rasters = s.mask_rasters(&p);
         let locals = Locals::new(&p.masks, fw, fh, &rasters, overlay);
@@ -450,7 +479,7 @@ impl Engine {
         if w == 0 || h == 0 || w as u64 * h as u64 > REGION_MAX_PIXELS || !(scale > 0.0 && scale <= 16.0) {
             return Err(EngineError::Invalid(format!("vùng {w}×{h} @ {scale}")));
         }
-        let p = params.clone().sanitized();
+        let p = params.sanitized();
         self.ensure_demosaic(p.demosaic)?;
         let s = self.session.as_mut().ok_or(EngineError::NoImage)?;
         let key = format!("{}|{x:.3},{y:.3},{w},{h},{scale:.6}", base_key(&p));
@@ -469,13 +498,13 @@ impl Engine {
         let rasters = s.mask_rasters(&p);
         let locals = Locals::new(&p.masks, fw, fh, &rasters, overlay);
         let map = PixelMap::for_region(&geometry::GeomMap::new(fw, fh, &p.geometry), x, y, scale);
-        Ok(develop_cpu(&base, &DevelopConstants::from_params(&p), Some((&locals, &map))))
+        Ok(develop_cpu(&base, &DevelopConstants::from_sanitized(&p), Some((&locals, &map))))
     }
 
     /// Lưu tham số vào sidecar cạnh file RAW (giữ lịch sử đã có).
     pub fn save_params(&self, params: &EditParams) -> Result<()> {
         let s = self.session.as_ref().ok_or(EngineError::NoImage)?;
-        params::save_sidecar(&s.path, &params.clone().sanitized())?;
+        params::save_sidecar(&s.path, &params.sanitized())?;
         Ok(())
     }
 
@@ -483,11 +512,11 @@ impl Engine {
     pub fn save_params_with_history(
         &self,
         params: &EditParams,
-        history: Vec<HistoryEntry>,
+        history: PackedHistory,
         history_index: usize,
     ) -> Result<()> {
         let s = self.session.as_ref().ok_or(EngineError::NoImage)?;
-        params::save_sidecar_with_history(&s.path, &params.clone().sanitized(), history, history_index)?;
+        params::save_sidecar_with_history(&s.path, &params.sanitized(), history.normalized(), history_index)?;
         Ok(())
     }
 
@@ -503,7 +532,7 @@ impl Engine {
         self.ensure_demosaic(params.demosaic)?;
         let s = self.session.as_mut().ok_or(EngineError::NoImage)?;
         let noise = if params.nr_luma > 0.0 || params.nr_chroma > 0.0 { s.noise_full() } else { [0.0; 3] };
-        let mask_rasters = s.mask_rasters(&params.clone().sanitized());
+        let mask_rasters = s.mask_rasters(&params.sanitized());
         Ok(ExportSource { full: Arc::clone(&s.full), meta: s.meta.clone(), noise, mask_rasters })
     }
 
@@ -526,10 +555,10 @@ pub fn export_jpeg(src: &ExportSource, params: &EditParams, out: &Path, quality:
     use image::codecs::jpeg::JpegEncoder;
     use image::ImageEncoder;
 
-    let p = params.clone().sanitized();
+    let p = params.sanitized();
     let full = &src.full;
     let (ow, oh) = geometry::output_dims(full.width, full.height, &p.geometry);
-    let consts = DevelopConstants::from_params(&p);
+    let consts = DevelopConstants::from_sanitized(&p);
     let gm = geometry::GeomMap::new(full.width, full.height, &p.geometry);
     let locals = Locals::new(&p.masks, full.width, full.height, &src.mask_rasters, None);
     let lvl = Level { img: full, factor: 1.0, noise: src.noise };

@@ -13,8 +13,11 @@
 
 #include <libraw.h>
 
+#include <algorithm>
 #include <memory>
 #include <new>
+#include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -73,16 +76,38 @@ int map_err(int code) {
     }
 }
 
-} // namespace
+// Nhân ma trận 3×3 cho từng điểm ảnh 16-bit -> float, chia theo hàng cho nhiều luồng.
+void convert_to_float(const uint16_t* src, int colors, size_t n, const float M[9], float* dst) {
+    const float k = 1.0f / 65535.0f;
+    auto run = [=](size_t a, size_t b) {
+        if (colors == 3) {
+            for (size_t i = a; i < b; ++i) {
+                float r = src[i * 3] * k, g = src[i * 3 + 1] * k, bl = src[i * 3 + 2] * k;
+                dst[i * 3 + 0] = M[0] * r + M[1] * g + M[2] * bl;
+                dst[i * 3 + 1] = M[3] * r + M[4] * g + M[5] * bl;
+                dst[i * 3 + 2] = M[6] * r + M[7] * g + M[8] * bl;
+            }
+        } else {
+            for (size_t i = a; i < b; ++i) dst[i * 3] = dst[i * 3 + 1] = dst[i * 3 + 2] = src[i] * k;
+        }
+    };
+    constexpr size_t kMinPerThread = 1 << 20;
+    size_t threads = std::min<size_t>(std::max(1u, std::thread::hardware_concurrency()), 32);
+    threads = std::max<size_t>(1, std::min(threads, n / kMinPerThread));
+    std::vector<std::thread> pool;
+    const size_t chunk = (n + threads - 1) / threads;
+    for (size_t t = 1; t < threads; ++t) pool.emplace_back(run, std::min(n, t * chunk), std::min(n, (t + 1) * chunk));
+    run(0, std::min(n, chunk));
+    for (auto& th : pool) th.join();
+}
 
-extern "C" int rk_decode_file(const char* path, const rk_decode_options* opts, rk_image** out_image,
-                              rk_metadata* out_meta, char* err, size_t err_len) {
-    if (!path || !out_image) {
-        set_err(err, err_len, "tham số không hợp lệ");
-        return RK_ERR_ARG;
-    }
-    *out_image = nullptr;
-
+// Giải mã chung cho rk_decode_file và rk_decode_file_alloc.
+//
+// Đỉnh bộ nhớ: LibRaw giữ ảnh 4 kênh 16-bit (8 byte/điểm) + ảnh xuất 3 kênh 16-bit (6 byte/điểm);
+// ảnh float là 12 byte/điểm. LibRaw được giải phóng (sau khi lấy hết metadata) trước khi cấp ảnh
+// float, nên đỉnh là max(8 + 6, 6 + 12) = 18 byte/điểm thay vì 26.
+int decode_impl(const char* path, const rk_decode_options* opts, rk_alloc_fn alloc, void* alloc_ctx,
+                int32_t* out_w, int32_t* out_h, rk_metadata* out_meta, char* err, size_t err_len) {
     std::unique_ptr<RkLibRaw> lr(new (std::nothrow) RkLibRaw());
     if (!lr) {
         set_err(err, err_len, "hết bộ nhớ");
@@ -137,44 +162,15 @@ extern "C" int rk_decode_file(const char* path, const rk_decode_options* opts, r
         return RK_ERR_UNSUPPORTED;
     }
 
-    // Ma trận camera RGB (đã cân trắng) -> Rec.2020.
-    rawka::Mat3 rgb_cam{};
+    // Ma trận camera RGB (đã cân trắng) -> Rec.2020. Ảnh một kênh không qua ma trận.
+    float M[9];
     const auto& c = lr->imgdata.color;
-    bool have_matrix = lr->imgdata.idata.colors >= 3;
+    const bool have_matrix = mem->colors == 3 && lr->imgdata.idata.colors >= 3;
+    rawka::Mat3 rgb_cam{};
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 3; ++j) rgb_cam.m[i * 3 + j] = have_matrix ? c.rgb_cam[i][j] : (i == j ? 1.0 : 0.0);
-    rawka::Mat3 cam_to_2020 = rawka::kSrgbToRec2020 * rgb_cam;
-
-    std::unique_ptr<rk_image> img(new (std::nothrow) rk_image());
-    if (!img) {
-        set_err(err, err_len, "hết bộ nhớ");
-        return RK_ERR_NOMEM;
-    }
-    img->width = mem->width;
-    img->height = mem->height;
-    const size_t n = static_cast<size_t>(mem->width) * mem->height;
-    try {
-        img->rgb.resize(n * 3);
-    } catch (const std::bad_alloc&) {
-        set_err(err, err_len, "hết bộ nhớ khi cấp phát ảnh");
-        return RK_ERR_NOMEM;
-    }
-
-    const uint16_t* src = reinterpret_cast<const uint16_t*>(mem->data);
-    const float k = 1.0f / 65535.0f;
-    float M[9];
+    rawka::Mat3 cam_to_2020 = have_matrix ? rawka::kSrgbToRec2020 * rgb_cam : rgb_cam;
     for (int i = 0; i < 9; ++i) M[i] = static_cast<float>(cam_to_2020.m[i]);
-    float* dst = img->rgb.data();
-    if (mem->colors == 3) {
-        for (size_t i = 0; i < n; ++i) {
-            float r = src[i * 3] * k, g = src[i * 3 + 1] * k, b = src[i * 3 + 2] * k;
-            dst[i * 3 + 0] = M[0] * r + M[1] * g + M[2] * b;
-            dst[i * 3 + 1] = M[3] * r + M[4] * g + M[5] * b;
-            dst[i * 3 + 2] = M[6] * r + M[7] * g + M[8] * b;
-        }
-    } else {
-        for (size_t i = 0; i < n; ++i) dst[i * 3] = dst[i * 3 + 1] = dst[i * 3 + 2] = src[i] * k;
-    }
 
     if (out_meta) {
         std::memset(out_meta, 0, sizeof(*out_meta));
@@ -189,13 +185,65 @@ extern "C" int rk_decode_file(const char* path, const rk_decode_options* opts, r
         out_meta->shutter_s = o.shutter;
         out_meta->aperture = o.aperture;
         out_meta->focal_mm = o.focal_len;
-        out_meta->width = img->width;
-        out_meta->height = img->height;
+        out_meta->width = mem->width;
+        out_meta->height = mem->height;
         float g = c.cam_mul[1] > 0 ? c.cam_mul[1] : 1.0f;
         for (int i = 0; i < 3; ++i) out_meta->wb_as_shot[i] = c.cam_mul[i] > 0 ? c.cam_mul[i] / g : 1.0f;
         for (int i = 0; i < 9; ++i) out_meta->cam_to_rec2020[i] = M[i];
     }
 
+    // Đã lấy đủ metadata: giải phóng bộ nhớ của LibRaw trước khi cấp ảnh float.
+    lr.reset();
+
+    const size_t n = static_cast<size_t>(mem->width) * mem->height;
+    float* dst = alloc(alloc_ctx, n * 3);
+    if (!dst) {
+        set_err(err, err_len, "hết bộ nhớ khi cấp phát ảnh");
+        return RK_ERR_NOMEM;
+    }
+    convert_to_float(reinterpret_cast<const uint16_t*>(mem->data), mem->colors, n, M, dst);
+    *out_w = mem->width;
+    *out_h = mem->height;
+    return RK_OK;
+}
+
+float* alloc_rk_image(void* ctx, size_t n) {
+    try {
+        auto* img = static_cast<rk_image*>(ctx);
+        img->rgb.resize(n);
+        return img->rgb.data();
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
+}
+
+} // namespace
+
+extern "C" int rk_decode_file(const char* path, const rk_decode_options* opts, rk_image** out_image,
+                              rk_metadata* out_meta, char* err, size_t err_len) {
+    if (!path || !out_image) {
+        set_err(err, err_len, "tham số không hợp lệ");
+        return RK_ERR_ARG;
+    }
+    *out_image = nullptr;
+    std::unique_ptr<rk_image> img(new (std::nothrow) rk_image());
+    if (!img) {
+        set_err(err, err_len, "hết bộ nhớ");
+        return RK_ERR_NOMEM;
+    }
+    int rc = decode_impl(path, opts, alloc_rk_image, img.get(), &img->width, &img->height, out_meta, err, err_len);
+    if (rc != RK_OK) return rc;
     *out_image = img.release();
     return RK_OK;
+}
+
+extern "C" int rk_decode_file_alloc(const char* path, const rk_decode_options* opts, rk_alloc_fn alloc,
+                                    void* alloc_ctx, int32_t* out_width, int32_t* out_height, rk_metadata* out_meta,
+                                    char* err, size_t err_len) {
+    if (!path || !alloc || !out_width || !out_height) {
+        set_err(err, err_len, "tham số không hợp lệ");
+        return RK_ERR_ARG;
+    }
+    *out_width = *out_height = 0;
+    return decode_impl(path, opts, alloc, alloc_ctx, out_width, out_height, out_meta, err, err_len);
 }

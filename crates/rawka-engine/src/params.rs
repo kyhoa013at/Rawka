@@ -2,14 +2,16 @@
 //!
 //! Tham số được lưu cạnh file RAW dưới dạng sidecar JSON `<tên file>.rawka.json`.
 
+use crate::history::PackedHistory;
 use crate::masks::{Mask, MAX_MASKS};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// v2: thêm lịch sử chỉnh sửa (`history`, `history_index`).
 /// v3: thêm thông tin thư viện (`library`: sao, nhãn màu).
-/// v4: thêm mặt nạ chỉnh cục bộ (`params.masks`). Đọc được sidecar v1, v2, v3.
-pub const SIDECAR_VERSION: u32 = 4;
+/// v4: thêm mặt nạ chỉnh cục bộ (`params.masks`).
+/// v5: lịch sử dạng nén (mỗi nét cọ lưu một lần, xem `history.rs`), JSON gọn. Đọc được v1–v4.
+pub const SIDECAR_VERSION: u32 = 5;
 /// Số bước lịch sử tối đa lưu trong sidecar.
 pub const HISTORY_MAX: usize = 200;
 
@@ -267,7 +269,7 @@ impl EditParams {
         s.nr_chroma = c(s.nr_chroma, 0.0, 100.0);
         s.geometry = s.geometry.sanitized();
         s.masks.truncate(MAX_MASKS);
-        s.masks = s.masks.iter().map(Mask::sanitized).collect();
+        s.masks = std::mem::take(&mut s.masks).into_iter().map(Mask::into_sanitized).collect();
         s
     }
 }
@@ -314,7 +316,7 @@ pub struct Sidecar {
     #[serde(default)]
     pub params: EditParams,
     #[serde(default)]
-    pub history: Vec<HistoryEntry>,
+    pub history: PackedHistory,
     /// Bước đang chọn trong `history` (các bước sau nó là "làm lại").
     #[serde(default)]
     pub history_index: usize,
@@ -324,12 +326,9 @@ pub struct Sidecar {
 }
 
 impl Sidecar {
-    pub fn new(params: EditParams, mut history: Vec<HistoryEntry>, history_index: usize) -> Self {
+    pub fn new(params: EditParams, mut history: PackedHistory, history_index: usize) -> Self {
         // Giữ bước đầu ("Mở ảnh") và các bước mới nhất.
-        if history.len() > HISTORY_MAX {
-            let cut = history.len() - HISTORY_MAX;
-            history.drain(1..=cut);
-        }
+        history.trim(HISTORY_MAX);
         let history_index = history_index.min(history.len().saturating_sub(1));
         Sidecar {
             version: SIDECAR_VERSION,
@@ -369,7 +368,8 @@ pub fn load_sidecar(raw_path: &Path) -> Option<EditParams> {
 
 /// Ghi sidecar (ghi file tạm rồi đổi tên để không làm hỏng sidecar nếu bị ngắt giữa chừng).
 pub fn write_sidecar(raw_path: &Path, sc: &Sidecar) -> std::io::Result<()> {
-    let text = serde_json::to_string_pretty(sc).map_err(std::io::Error::other)?;
+    // JSON gọn: bản "pretty" đặt mỗi toạ độ nét cọ trên một dòng, lớn gấp ~5 lần.
+    let text = serde_json::to_string(sc).map_err(std::io::Error::other)?;
     let path = sidecar_path(raw_path);
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text)?;
@@ -387,7 +387,7 @@ pub fn save_sidecar(raw_path: &Path, params: &EditParams) -> std::io::Result<()>
 pub fn save_sidecar_with_history(
     raw_path: &Path,
     params: &EditParams,
-    history: Vec<HistoryEntry>,
+    history: PackedHistory,
     history_index: usize,
 ) -> std::io::Result<()> {
     let lib = load_library_meta(raw_path);
@@ -426,7 +426,7 @@ pub fn save_library_meta(raw_path: &Path, library: LibraryMeta) -> std::io::Resu
                 // Sidecar hỏng hoặc của phiên bản mới hơn: không ghi đè.
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "sidecar không đọc được"));
             }
-            Sidecar::new(EditParams::default(), Vec::new(), 0).with_library(library.sanitized())
+            Sidecar::new(EditParams::default(), PackedHistory::default(), 0).with_library(library.sanitized())
         }
     };
     write_sidecar(raw_path, &sc)
@@ -478,12 +478,12 @@ mod tests {
         let p1 = EditParams { exposure: 1.0, ..Default::default() };
         let hist: Vec<HistoryEntry> =
             (0..HISTORY_MAX + 10).map(|i| HistoryEntry { label: format!("b{i}"), params: p1.clone() }).collect();
-        save_sidecar_with_history(&raw, &p1, hist, 5).unwrap();
+        save_sidecar_with_history(&raw, &p1, PackedHistory::from_entries(&hist), 5).unwrap();
         let sc = load_sidecar_full(&raw).unwrap();
         assert_eq!(sc.version, SIDECAR_VERSION);
         assert_eq!(sc.history.len(), HISTORY_MAX);
-        assert_eq!(sc.history[0].label, "b0");
-        assert_eq!(sc.history.last().unwrap().label, format!("b{}", HISTORY_MAX + 9));
+        assert_eq!(sc.history.entries[0].label, "b0");
+        assert_eq!(sc.history.entries.last().unwrap().label, format!("b{}", HISTORY_MAX + 9));
         // Lưu chỉ tham số thì lịch sử vẫn giữ.
         save_sidecar(&raw, &EditParams::default()).unwrap();
         assert_eq!(load_sidecar_full(&raw).unwrap().history.len(), HISTORY_MAX);

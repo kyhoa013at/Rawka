@@ -99,6 +99,21 @@ impl Default for Stroke {
     }
 }
 
+impl Stroke {
+    /// Băm nội dung nét (theo bit của số thực, không qua serde): dùng làm khoá cache raster và
+    /// để gộp nét trùng trong lịch sử. Hai nét bằng nhau (`==`) luôn cho cùng giá trị băm.
+    pub fn hash_into<H: std::hash::Hasher>(&self, h: &mut H) {
+        h.write_u8(self.erase as u8);
+        for v in [self.radius, self.feather, self.flow] {
+            h.write_u32(v.to_bits());
+        }
+        h.write_usize(self.points.len());
+        for p in &self.points {
+            h.write_u64((p[0].to_bits() as u64) << 32 | p[1].to_bits() as u64);
+        }
+    }
+}
+
 /// Giới hạn theo độ sáng (thang cảm nhận 0..100): chỉ tác dụng lên vùng có độ sáng trong [lo, hi].
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -188,7 +203,12 @@ fn fin(v: f32, lo: f32, hi: f32, d: f32) -> f32 {
 impl Mask {
     /// Kẹp tham số về khoảng hợp lệ.
     pub fn sanitized(&self) -> Mask {
-        let mut m = self.clone();
+        self.clone().into_sanitized()
+    }
+
+    /// Như `sanitized` nhưng dùng lại chính mặt nạ (không sao chép nét cọ).
+    pub fn into_sanitized(self) -> Mask {
+        let mut m = self;
         m.name = m.name.chars().take(80).collect();
         m.amount = fin(m.amount, 0.0, 100.0, 100.0);
         let l = &mut m.linear;

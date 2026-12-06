@@ -57,6 +57,55 @@ Object.assign(LABELS, {
 });
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
+// Nét cọ được coi là bất biến: mọi chỗ sửa đều tạo mảng/đối tượng mới (xem masks.js), nên các
+// bản sao tham số (lịch sử, setMask) dùng chung mảng `strokes` thay vì sao chép từng điểm.
+function cloneMask(m) {
+  const { strokes, ...rest } = m;
+  return { ...clone(rest), strokes: strokes || [] };
+}
+function snapshot(p) {
+  const { masks, ...rest } = p;
+  const out = clone(rest);
+  if (masks) out.masks = masks.map(cloneMask);
+  return out;
+}
+
+// Lịch sử gửi/nhận dạng nén (sidecar v5, rawka_engine::history): mỗi nét cọ một lần trong
+// `strokes`, các bước trỏ tới nét theo chỉ số (`refs[i]` cho mặt nạ thứ i).
+const strokeKeys = new WeakMap();
+function strokeKey(s) {
+  let k = strokeKeys.get(s);
+  if (k === undefined) { k = JSON.stringify(s); strokeKeys.set(s, k); }
+  return k;
+}
+function packHistory(history) {
+  const strokes = [], index = new Map();
+  const intern = (s) => {
+    const k = strokeKey(s);
+    let i = index.get(k);
+    if (i === undefined) { i = strokes.length; strokes.push(s); index.set(k, i); }
+    return i;
+  };
+  const entries = history.map(({ label, params }) => {
+    const ms = params.masks || [];
+    if (!ms.some((m) => m.strokes && m.strokes.length)) return { label, params };
+    const refs = ms.map((m) => (m.strokes || []).map(intern));
+    return { label, params: { ...params, masks: ms.map((m) => ({ ...m, strokes: [] })) }, refs };
+  });
+  return { strokes, entries };
+}
+function unpackHistory(h) {
+  if (!h) return [];
+  if (Array.isArray(h)) return h;
+  const pool = h.strokes || [];
+  return (h.entries || []).map(({ label, params, refs }) => {
+    if (!refs || !refs.length) return { label, params };
+    const masks = (params.masks || []).map((m, i) =>
+      (refs[i] ? { ...m, strokes: refs[i].map((k) => pool[k]).filter(Boolean) } : m));
+    return { label, params: { ...params, masks } };
+  });
+}
+
 const state = {
   info: null,
   params: { ...DEFAULTS },
@@ -174,7 +223,11 @@ async function render() {
     drawNavigator();
     $('status-render').textContent = `Xem trước ${w}×${h} · ${Math.round(performance.now() - t0)} ms`;
     if (resized) canvas.style.display = 'block';
-    scheduleDetail(0);
+    // Lớp chi tiết đang hiện là của tham số cũ: ẩn để thấy ngay ảnh xem trước mới, và chỉ
+    // kết xuất lại khi người dùng ngừng chỉnh. render_region chạy trên CPU và giữ khoá engine,
+    // nên chạy nó sau mỗi khung sẽ làm khung xem trước kế tiếp phải chờ (giật khi phóng to).
+    hideDetail();
+    scheduleDetail(DETAIL_IDLE_MS);
   } catch (e) {
     showError('Lỗi xem trước', e);
   } finally {
@@ -661,6 +714,8 @@ const zoom100 = () => 1 / dpr();
 // ----- Lớp chi tiết từ ảnh gốc -----
 // detailState: vùng đang vẽ trên #detail (toạ độ ảnh gốc) và mật độ s (điểm kết quả / điểm gốc).
 const detailState = { x: 0, y: 0, s: 1, visible: false, seq: 0, timer: null, busy: false, again: false };
+// Thời gian ngừng chỉnh trước khi kết xuất lại lớp chi tiết.
+const DETAIL_IDLE_MS = 200;
 
 function placeDetail() {
   if (!detailState.visible) return;
@@ -670,6 +725,7 @@ function placeDetail() {
 }
 
 function hideDetail() {
+  detailState.seq++; // bỏ kết quả của lần kết xuất đang chạy (nếu có)
   detailState.visible = false;
   detail.style.display = 'none';
 }
@@ -689,6 +745,8 @@ function scheduleDetail(delay = 140) {
 async function renderDetail() {
   if (!wantDetail()) { hideDetail(); return; }
   if (detailState.busy) { detailState.again = true; return; }
+  // Xem trước vẫn đang chạy (đang kéo thanh trượt): đợi thêm.
+  if (state.rendering || state.dirty) { scheduleDetail(DETAIL_IDLE_MS); return; }
   const r = viewer.getBoundingClientRect();
   const s = Math.min(1, view.scale * dpr());
   // Vùng nhìn thấy (toạ độ ảnh gốc), làm tròn theo lưới 16 điểm để tận dụng cache.
@@ -963,7 +1021,7 @@ const HISTORY_MAX = 200;
 
 function commit(label) {
   state.history = state.history.slice(0, state.histIndex + 1);
-  state.history.push({ label, params: clone(state.params) });
+  state.history.push({ label, params: snapshot(state.params) });
   if (state.history.length > HISTORY_MAX) state.history.splice(1, state.history.length - HISTORY_MAX);
   state.histIndex = state.history.length - 1;
   renderHistory();
@@ -978,14 +1036,14 @@ function scheduleSave() {
 function saveNow() {
   clearTimeout(state.saveTimer);
   if (!state.info) return Promise.resolve();
-  return invoke('save_params', { params: state.params, history: state.history, historyIndex: state.histIndex })
+  return invoke('save_params', { params: state.params, history: packHistory(state.history), historyIndex: state.histIndex })
     .catch((e) => showError('Không lưu được sidecar', e));
 }
 
 function gotoHistory(i) {
   if (i < 0 || i >= state.history.length || !state.info) return;
   state.histIndex = i;
-  state.params = { ...DEFAULTS, ...clone(state.history[i].params) };
+  state.params = { ...DEFAULTS, ...snapshot(state.history[i].params) };
   cropBase = null;
   syncControls();
   renderHistory();
@@ -1168,14 +1226,15 @@ async function openPath(path) {
   setBusy(true, 'Đang giải mã RAW…');
   try {
     const info = await invoke('open_raw', { path });
-    if (state.cropMode) { state.cropMode = false; cropBox.classList.add('hidden'); $('btn-crop').classList.remove('active'); $('btn-crop-done').classList.add('hidden'); }
+    exitCropUi();
     state.info = info;
     state.params = { ...DEFAULTS, ...info.params };
-    if (info.history && info.history.length) {
-      state.history = info.history;
-      state.histIndex = Math.min(info.history_index ?? info.history.length - 1, info.history.length - 1);
+    const history = unpackHistory(info.history);
+    if (history.length) {
+      state.history = history;
+      state.histIndex = Math.min(info.history_index ?? history.length - 1, history.length - 1);
     } else {
-      state.history = [{ label: 'Mở ảnh', params: clone(state.params) }];
+      state.history = [{ label: 'Mở ảnh', params: snapshot(state.params) }];
       state.histIndex = 0;
     }
     if (!state.recent.includes(path)) state.recent.unshift(path);
@@ -1193,10 +1252,40 @@ async function openPath(path) {
     $('btn-preset-save').disabled = false;
     await render();
   } catch (e) {
+    // Engine giải phóng ảnh cũ trước khi giải mã ảnh mới: mở lỗi thì không còn ảnh nào.
+    showEmpty();
     showError('Không mở được ảnh', e);
   } finally {
     setBusy(false);
   }
+}
+
+function exitCropUi() {
+  if (!state.cropMode) return;
+  state.cropMode = false;
+  cropBox.classList.add('hidden');
+  $('btn-crop').classList.remove('active');
+  $('btn-crop-done').classList.add('hidden');
+}
+
+// Về màn hình trống (chưa mở ảnh).
+function showEmpty() {
+  exitCropUi();
+  state.info = null;
+  state.params = { ...clone(DEFAULTS), demosaic: state.params.demosaic };
+  state.history = [];
+  state.histIndex = 0;
+  hideDetail();
+  canvas.width = 0;
+  canvas.style.display = 'none';
+  view.outW = 0;
+  $('empty').classList.remove('hidden');
+  $('btn-export').disabled = true;
+  $('btn-preset-save').disabled = true;
+  $('meta').innerHTML = '<dt>Chưa mở ảnh</dt><dd></dd>';
+  syncControls();
+  renderHistory();
+  renderFilm();
 }
 
 async function pickAndOpen() {

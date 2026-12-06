@@ -354,7 +354,11 @@ pub struct DevelopConstants {
 
 impl DevelopConstants {
     pub fn from_params(p: &EditParams) -> Self {
-        let p = p.sanitized();
+        Self::from_sanitized(&p.sanitized())
+    }
+
+    /// Như `from_params` cho tham số đã qua `EditParams::sanitized` (không sao chép lại nét cọ).
+    pub fn from_sanitized(p: &EditParams) -> Self {
         let gain = 2f64.powf(p.exposure as f64);
         let wb = white_balance_matrix(p.temperature, p.tint);
         let mut matrix = [[0f32; 3]; 3];
@@ -372,7 +376,7 @@ impl DevelopConstants {
         // Giải hệ: f(g) = gd, f(w) = 1.
         let k = wc * gc * (gd - 1.0) / (gc - gd * wc);
         let a = (wc + k) / wc;
-        let tone_lut = build_tone_lut(&p);
+        let tone_lut = build_tone_lut(p);
         let hsl = (!p.hsl.is_neutral()).then(|| HslConstants::new(&p.hsl));
         DevelopConstants { matrix, contrast_c: c as f32, sig_a: a as f32, sig_k: k as f32, tone_lut, hsl }
     }
