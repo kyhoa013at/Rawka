@@ -56,6 +56,7 @@ pub mod ffi {
         pub height: i32,
         pub wb_as_shot: [f32; 3],
         pub cam_to_rec2020: [f32; 9],
+        pub xyz_to_cam: [f32; 9],
     }
 
     #[repr(C)]
@@ -182,6 +183,7 @@ pub mod ffi {
         ) -> c_int;
         pub fn rk_buffer_free(buf: *mut u8);
         pub fn rk_read_info(path: *const c_char, info: *mut rk_thumb_info, err: *mut c_char, err_len: usize) -> c_int;
+        pub fn rk_local_datetime(unix_seconds: i64, buf: *mut c_char, buf_len: usize) -> c_int;
     }
 }
 
@@ -233,6 +235,8 @@ pub struct Metadata {
     pub height: u32,
     pub wb_as_shot: [f32; 3],
     pub cam_to_rec2020: [f32; 9],
+    /// Ma trận màu của máy XYZ -> camera RGB gốc (hàng trước), toàn 0 nếu không có.
+    pub xyz_to_cam: [f32; 9],
     raw: Option<RawMeta>,
 }
 
@@ -258,6 +262,7 @@ impl From<ffi::rk_metadata> for Metadata {
             height: m.height.max(0) as u32,
             wb_as_shot: m.wb_as_shot,
             cam_to_rec2020: m.cam_to_rec2020,
+            xyz_to_cam: m.xyz_to_cam,
             raw: Some(RawMeta(m)),
         }
     }
@@ -625,6 +630,13 @@ pub fn read_info(path: &str) -> Result<ThumbInfo, CoreError> {
         return Err(err.into_error(rc));
     }
     Ok(thumb_info(&raw))
+}
+
+/// Thời điểm Unix -> chuỗi ngày giờ EXIF "YYYY:MM:DD HH:MM:SS" theo giờ địa phương.
+pub fn local_datetime(unix_seconds: i64) -> Option<String> {
+    let mut buf = [0 as c_char; 32];
+    let rc = unsafe { ffi::rk_local_datetime(unix_seconds, buf.as_mut_ptr(), buf.len()) };
+    (rc == ffi::RK_OK).then(|| cstr_field(&buf))
 }
 
 pub fn read_thumbnail(path: &str, min_edge: u32) -> Result<(ThumbInfo, Option<EmbeddedPreview>), CoreError> {

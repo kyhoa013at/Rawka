@@ -166,6 +166,8 @@ select {
   background: #3a3a40; color: var(--text); border: 1px solid #4a4a50; border-radius: 4px; padding: 4px 6px; font: inherit;
 }
 .field { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; margin-top: 8px; }
+.wide-select { width: 100%; margin-bottom: 4px; }
+.export-dialog > form > .check { display: block; margin-top: 12px; }
 .lens-parts { display: grid; gap: 4px; margin: 8px 0 0 22px; font-size: 12px; }
 .lens-parts input:disabled + * , .lens-parts label:has(input:disabled) { opacity: .5; }
 

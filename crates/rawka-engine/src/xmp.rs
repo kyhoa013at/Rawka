@@ -5,6 +5,10 @@
 //!
 //! Chỉ dùng khi người dùng chưa tự đặt sao/nhãn/cờ trong Rawka (`LibraryMeta::manual`).
 //! Chỉ đọc 64 KB đầu của file RAW nên quét thư mục vẫn nhanh.
+//!
+//! Chiều ngược lại, `write_library_meta` ghi sao/nhãn đặt trong Rawka ra file XMP đi kèm để phần
+//! mềm khác thấy: sửa đúng thuộc tính `xmp:Rating` / `xmp:Label` trong file có sẵn (giữ nguyên
+//! mọi thứ khác), hoặc tạo `ANH.xmp` nếu chưa có. Ảnh bị loại ghi Rating = -1 (quy ước của Bridge).
 
 use crate::params::{ColorLabel, Flag, LibraryMeta};
 use std::io::Read;
@@ -42,7 +46,7 @@ fn label_from(name: &str) -> Option<ColorLabel> {
 }
 
 /// (sao, nhãn) từ văn bản XMP; sao -1 = ảnh bị loại.
-fn parse_xmp(xmp: &str) -> (Option<i32>, Option<ColorLabel>) {
+pub(crate) fn parse_xmp(xmp: &str) -> (Option<i32>, Option<ColorLabel>) {
     let rating = xmp_value(xmp, "xmp:Rating").and_then(|v| v.parse::<f32>().ok()).map(|v| v.round() as i32);
     let label = xmp_value(xmp, "xmp:Label").and_then(label_from);
     (rating, label)
@@ -123,6 +127,111 @@ pub fn external_meta(raw: &Path) -> Option<LibraryMeta> {
     to_meta(rating.filter(|r| *r != 0), label)
 }
 
+const XMP_NS: &str = "http://ns.adobe.com/xap/1.0/";
+
+/// Vị trí của tên `name` đứng riêng: trước nó là khoảng trắng hoặc `<`, phần sau nó thoả `after`.
+fn find_name(text: &str, name: &str, after: impl Fn(&str) -> bool) -> Option<usize> {
+    let mut from = 0;
+    while let Some(i) = text[from..].find(name).map(|i| i + from) {
+        let before_ok = text[..i].chars().next_back().is_some_and(|c| c.is_whitespace() || c == '<');
+        if before_ok && after(&text[i + name.len()..]) {
+            return Some(i);
+        }
+        from = i + name.len();
+    }
+    None
+}
+
+/// Đặt (hoặc bỏ, khi `value` là `None`) thuộc tính đơn giản `name` của XMP trong `text`.
+/// `None` nếu không có chỗ để thêm (không có `rdf:Description`).
+fn set_property(text: &str, name: &str, value: Option<&str>) -> Option<String> {
+    // Dạng thuộc tính: name="v"
+    if let Some(i) = find_name(text, name, |r| r.trim_start().starts_with('=')) {
+        let eq = i + text[i..].find('=')?;
+        let rest = &text[eq + 1..];
+        let q_off = rest.find(['"', '\''])?;
+        let q = rest[q_off..].chars().next()?;
+        let v_start = eq + 1 + q_off + 1;
+        let v_end = v_start + text[v_start..].find(q)?;
+        return Some(match value {
+            Some(v) => format!("{}{}{}", &text[..v_start], v, &text[v_end..]),
+            None => {
+                let start = text[..i].trim_end().len();
+                format!("{}{}", &text[..start], &text[v_end + 1..])
+            }
+        });
+    }
+    // Dạng phần tử: <name>v</name>
+    if let Some(i) = find_name(text, name, |r| r.starts_with('>')) {
+        let open_end = i + text[i..].find('>')? + 1;
+        let close = format!("</{name}>");
+        let close_at = open_end + text[open_end..].find(&close)?;
+        return Some(match value {
+            Some(v) => format!("{}{}{}", &text[..open_end], v, &text[close_at..]),
+            None => {
+                let start = text[..i - 1].trim_end().len();
+                format!("{}{}", &text[..start], &text[close_at + close.len()..])
+            }
+        });
+    }
+    let Some(v) = value else { return Some(text.to_string()) };
+    // Chưa có: thêm thuộc tính vào rdf:Description đầu tiên (kèm khai báo namespace nếu thiếu).
+    let d = find_name(text, "rdf:Description", |r| r.starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>'))?;
+    let at = d + "rdf:Description".len();
+    let ns = if text.contains("xmlns:xmp=") { String::new() } else { format!(" xmlns:xmp=\"{XMP_NS}\"") };
+    Some(format!("{}{ns} {name}=\"{v}\"{}", &text[..at], &text[at..]))
+}
+
+/// Gói XMP mới chỉ chứa sao/nhãn.
+fn new_packet(lib: &LibraryMeta) -> String {
+    let label = lib.label.map(|l| format!(" xmp:Label=\"{}\"", crate::exif::label_name(l))).unwrap_or_default();
+    format!(
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"{}\">\n \
+         <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n  \
+         <rdf:Description rdf:about=\"\" xmlns:xmp=\"{XMP_NS}\" xmp:Rating=\"{}\"{label}/>\n \
+         </rdf:RDF>\n</x:xmpmeta>\n",
+        crate::exif::SOFTWARE,
+        crate::exif::xmp_rating(lib),
+    )
+}
+
+/// Nội dung XMP mới: `existing` đã đặt sao/nhãn theo `lib`, hoặc gói mới nếu chưa có file.
+fn updated_xmp(existing: Option<&str>, lib: &LibraryMeta) -> Option<String> {
+    let Some(text) = existing else { return Some(new_packet(lib)) };
+    let rating = crate::exif::xmp_rating(lib).to_string();
+    let t = set_property(text, "xmp:Rating", Some(&rating))?;
+    set_property(&t, "xmp:Label", lib.label.map(crate::exif::label_name))
+}
+
+/// Ghi sao/nhãn ra file XMP đi kèm `raw` (xem đầu module). Không tạo file mới cho ảnh không có
+/// sao, nhãn hay cờ loại.
+pub fn write_library_meta(raw: &Path, lib: &LibraryMeta) -> std::io::Result<()> {
+    let existing = sidecar_candidates(raw).into_iter().find(|p| p.is_file());
+    let blank = xmp_rating_is_blank(lib);
+    let (path, text) = match existing {
+        Some(p) => {
+            let text = std::fs::read_to_string(&p)?;
+            (p, Some(text))
+        }
+        None if blank => return Ok(()),
+        None => (raw.with_extension("xmp"), None),
+    };
+    let out = updated_xmp(text.as_deref(), lib).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} không có rdf:Description", path.display()))
+    })?;
+    if Some(&out) == text.as_ref() {
+        return Ok(());
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, &path)
+}
+
+fn xmp_rating_is_blank(lib: &LibraryMeta) -> bool {
+    crate::exif::xmp_rating(lib) == 0 && lib.label.is_none()
+}
+
 /// Thông tin thư viện thật sự dùng: của Rawka nếu người dùng đã đặt, ngược lại sao/nhãn có sẵn.
 pub fn effective(raw: &Path, own: LibraryMeta) -> LibraryMeta {
     if own.manual || own != LibraryMeta::default() {
@@ -161,6 +270,56 @@ mod tests {
             br#"....<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:Description xmp:Rating="5"/></x:xmpmeta>"#,
         );
         assert_eq!(embedded_xmp(&with_xmp).map(parse_xmp), Some((Some(5), None)));
+    }
+
+    #[test]
+    fn update_existing_xmp_keeps_everything_else() {
+        let lr = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:MicrosoftPhoto="http://ns.microsoft.com/photo/1.0/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   MicrosoftPhoto:Rating="50" xmp:Rating="3" xmp:Label="Red" crs:Exposure2012="+0.50"/></rdf:RDF></x:xmpmeta>"#;
+        let lib = LibraryMeta { rating: 5, label: Some(ColorLabel::Blue), ..Default::default() };
+        let out = updated_xmp(Some(lr), &lib).unwrap();
+        assert_eq!(parse_xmp(&out), (Some(5), Some(ColorLabel::Blue)));
+        assert!(out.contains(r#"MicrosoftPhoto:Rating="50""#) && out.contains(r#"crs:Exposure2012="+0.50""#));
+        // Bỏ nhãn, loại ảnh.
+        let lib = LibraryMeta { flag: Some(Flag::Reject), ..Default::default() };
+        let out = updated_xmp(Some(&out), &lib).unwrap();
+        assert_eq!(parse_xmp(&out), (Some(-1), None));
+        assert!(!out.contains("xmp:Label"));
+        // Chỉ khác: bỏ ` xmp:Label="Red"`, "3" thành "-1".
+        assert_eq!(out.len(), lr.len() - r#" xmp:Label="Red""#.len() + 1);
+
+        // Dạng phần tử, và file chưa có thuộc tính xmp nào (darktable cũ).
+        let el = "<rdf:Description><xmp:Rating>1</xmp:Rating><xmp:Label>Green</xmp:Label></rdf:Description>";
+        let out = updated_xmp(Some(el), &LibraryMeta { rating: 2, ..Default::default() }).unwrap();
+        assert_eq!(out, "<rdf:Description><xmp:Rating>2</xmp:Rating></rdf:Description>");
+        let dt =
+            r#"<rdf:Description rdf:about="" xmlns:darktable="http://darktable.sf.net/" darktable:xmp_version="5"/>"#;
+        let out = updated_xmp(Some(dt), &LibraryMeta { rating: 4, ..Default::default() }).unwrap();
+        assert_eq!(parse_xmp(&out), (Some(4), None));
+        assert!(out.contains("xmlns:xmp=") && out.contains("darktable:xmp_version"));
+        assert!(updated_xmp(Some("không phải xmp"), &LibraryMeta { rating: 1, ..Default::default() }).is_none());
+    }
+
+    #[test]
+    fn write_creates_and_updates_sidecar_files() {
+        let dir = std::env::temp_dir().join(format!("rawka-xmpw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("A.NEF"), dir.join("B.CR2"));
+        // Không sao/nhãn: không tạo file.
+        write_library_meta(&a, &LibraryMeta::default()).unwrap();
+        assert!(!dir.join("A.xmp").exists());
+        write_library_meta(&a, &LibraryMeta { rating: 3, label: Some(ColorLabel::Yellow), ..Default::default() })
+            .unwrap();
+        let ext = external_meta(&a).unwrap();
+        assert_eq!((ext.rating, ext.label), (3, Some(ColorLabel::Yellow)));
+        // File kiểu darktable (B.CR2.xmp) có sẵn: sửa file đó, không tạo B.xmp.
+        std::fs::write(dir.join("B.CR2.xmp"), r#"<rdf:Description xmp:Rating="1"/>"#).unwrap();
+        write_library_meta(&b, &LibraryMeta { rating: 0, ..Default::default() }).unwrap();
+        assert!(!dir.join("B.xmp").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("B.CR2.xmp")).unwrap(), r#"<rdf:Description xmp:Rating="0"/>"#);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

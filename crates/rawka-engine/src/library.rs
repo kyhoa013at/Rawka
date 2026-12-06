@@ -107,7 +107,7 @@ pub fn scan_folder(dir: &Path) -> Result<FolderListing> {
         .into_par_iter()
         .map(|(file_name, path, md)| {
             let (lib, edited) = match params::load_summary(&path) {
-                Some((lib, p)) => (lib, p != EditParams::default()),
+                Some((lib, p)) => (lib, !p.is_unedited()),
                 None => (LibraryMeta::default(), false),
             };
             let lib = crate::xmp::effective(&path, lib);
@@ -139,6 +139,8 @@ pub struct MetaChange {
     pub rating: Option<u8>,
     pub label: Option<Option<ColorLabel>>,
     pub flag: Option<Option<Flag>>,
+    /// Ghi cả ra file XMP đi kèm cho phần mềm khác (xem `xmp::write_library_meta`).
+    pub write_xmp: bool,
 }
 
 /// Cập nhật sao, nhãn màu, cờ cho nhiều ảnh (giữ phần không đổi, kể cả giá trị lấy từ XMP lúc
@@ -164,7 +166,12 @@ pub fn set_library_meta(paths: &[PathBuf], change: MetaChange) -> Vec<(String, S
                     lib.flag = f;
                 }
                 lib.manual = true;
-                params::save_library_meta(p, lib)
+                params::save_library_meta(p, lib)?;
+                if change.write_xmp {
+                    crate::xmp::write_library_meta(p, &lib)
+                        .map_err(|e| std::io::Error::new(e.kind(), format!("ghi XMP: {e}")))?;
+                }
+                Ok(())
             })();
             res.err().map(|e| (p.to_string_lossy().into_owned(), e.to_string()))
         })
@@ -263,7 +270,7 @@ impl ThumbCache {
     /// chỉnh màu (khi đó dùng thumbnail ảnh nhúng + hình học là đủ).
     fn edited_path(&self, key: &str, p: &EditParams) -> Option<PathBuf> {
         let p = p.sanitized();
-        if (EditParams { geometry: Geometry::default(), ..p.clone() }) == EditParams::default() {
+        if (EditParams { geometry: Geometry::default(), ..p.clone() }).is_unedited() {
             return None;
         }
         let h = fnv1a(&[serde_json::to_string(&p).unwrap_or_default().as_bytes()]);
@@ -513,7 +520,7 @@ mod tests {
         assert!(failed.is_empty(), "{failed:?}");
         let failed = set_library_meta(
             std::slice::from_ref(&a),
-            MetaChange { rating: Some(9), label: Some(None), flag: Some(Some(Flag::Reject)) },
+            MetaChange { rating: Some(9), label: Some(None), flag: Some(Some(Flag::Reject)), write_xmp: false },
         );
         assert!(failed.is_empty());
         let failed =

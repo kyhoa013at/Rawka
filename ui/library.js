@@ -15,6 +15,8 @@ window.Library = (() => {
   const MAX_PARALLEL = 4;
   const RECENT_KEY = 'rawka.library.recent';
   const LAST_KEY = 'rawka.library.last';
+  // Ghi sao/nhãn ra file .xmp đi kèm (cho Lightroom, Bridge, darktable…); mặc định bật.
+  const WRITE_XMP_KEY = 'rawka.library.writeXmp';
 
   const lib = {
     active: false,
@@ -481,7 +483,7 @@ window.Library = (() => {
 
   async function setMeta(paths, { rating, label, flag }) {
     if (!paths.length) return;
-    const args = { paths };
+    const args = { paths, writeXmp: localStorage.getItem(WRITE_XMP_KEY) !== '0' };
     if (rating !== undefined) args.rating = rating;
     if (label !== undefined) args.label = label || '';
     if (flag !== undefined) args.flag = flag || '';
@@ -722,6 +724,8 @@ window.Library = (() => {
   });
   $('lib-f-text').oninput = (e) => { lib.filter.text = e.target.value; refreshView(); };
   $('lib-sort').onchange = (e) => { lib.sort = e.target.value; refreshView(); };
+  $('lib-write-xmp').checked = localStorage.getItem(WRITE_XMP_KEY) !== '0';
+  $('lib-write-xmp').onchange = (e) => localStorage.setItem(WRITE_XMP_KEY, e.target.checked ? '1' : '0');
   $('lib-size').oninput = (e) => { grid.style.setProperty('--cell', `${e.target.value}px`); localStorage.setItem('rawka.library.size', e.target.value); };
   const savedSize = localStorage.getItem('rawka.library.size');
   if (savedSize) { $('lib-size').value = savedSize; grid.style.setProperty('--cell', `${savedSize}px`); }

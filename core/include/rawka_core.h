@@ -43,6 +43,8 @@ typedef struct rk_metadata {
     int32_t height;
     float wb_as_shot[3];      /* hệ số cân bằng trắng của máy (R,G,B; G=1) */
     float cam_to_rec2020[9];  /* ma trận camera RGB (đã cân trắng) -> Rec.2020, hàng trước */
+    float xyz_to_cam[9];      /* ma trận màu của máy XYZ -> camera RGB gốc (chưa cân trắng), hàng
+                                 trước; toàn 0 nếu không có (ảnh đơn sắc, máy 4 màu) */
 } rk_metadata;
 
 typedef struct rk_decode_options {
@@ -188,6 +190,11 @@ void rk_buffer_free(uint8_t* buf);
 
 /* Chỉ đọc metadata (như rk_read_thumbnail nhưng không lấy ảnh nhúng; các trường thumb_* = 0). */
 int rk_read_info(const char* path_utf8, rk_thumb_info* info, char* err, size_t err_len);
+
+/* Thời điểm Unix -> "YYYY:MM:DD HH:MM:SS" theo giờ địa phương (dạng ngày giờ EXIF). LibRaw đọc
+ * ngày chụp bằng mktime (giờ địa phương) nên hàm này cho lại đúng chuỗi trong file RAW.
+ * Trả về 0 nếu thành công; `buf` cần ít nhất 20 byte. */
+int rk_local_datetime(int64_t unix_seconds, char* buf, size_t buf_len);
 
 #ifdef __cplusplus
 }

@@ -9,6 +9,7 @@
 pub mod catalog;
 pub mod dcp;
 pub mod denoise;
+pub mod exif;
 pub mod export;
 pub mod geometry;
 pub mod gpu;
@@ -19,6 +20,7 @@ pub mod params;
 pub mod pipeline;
 pub mod presets;
 pub mod render;
+pub mod sharpen;
 mod tiff;
 pub mod xmp;
 
@@ -92,6 +94,9 @@ pub struct OpenInfo {
     pub lens_status: LensStatus,
     /// Tên ống kính khớp trong cơ sở dữ liệu Lensfun.
     pub lens_profile: Option<String>,
+    /// Nhiệt độ màu (K) ước lượng của nguồn sáng lúc chụp; `None` nếu không biết (giao diện khi đó
+    /// hiển thị nhiệt độ dạng tương đối).
+    pub as_shot_kelvin: Option<f64>,
     /// Lịch sử chỉnh sửa đọc từ sidecar (rỗng nếu chưa có), dạng nén.
     pub history: PackedHistory,
     pub history_index: usize,
@@ -273,6 +278,7 @@ fn base_key(p: &EditParams) -> String {
         p.lens_vignetting,
         p.nr_luma,
         p.nr_chroma,
+        (p.sharpen, p.sharpen_radius, p.sharpen_masking),
         p.demosaic,
         p.highlight_reconstruction,
         &p.profile,
@@ -380,6 +386,7 @@ impl Engine {
             decode_ms,
             lens_status,
             lens_profile: lens_profile.clone(),
+            as_shot_kelvin: pipeline::as_shot_kelvin(meta.wb_as_shot, meta.xyz_to_cam).map(|k| k.round()),
             history,
             history_index,
         };
@@ -609,7 +616,8 @@ impl Engine {
         let s = self.session.as_mut().ok_or(EngineError::NoImage)?;
         let noise = if params.nr_luma > 0.0 || params.nr_chroma > 0.0 { s.noise_full() } else { [0.0; 3] };
         let mask_rasters = s.mask_rasters(&params.sanitized());
-        Ok(ExportSource { full: Arc::clone(&s.full), meta: s.meta.clone(), noise, mask_rasters })
+        let photo = photo_meta(&s.path, &s.meta);
+        Ok(ExportSource { full: Arc::clone(&s.full), meta: s.meta.clone(), noise, mask_rasters, photo })
     }
 
     /// Hồ sơ DCP tìm được cho máy của ảnh đang mở.
@@ -629,6 +637,26 @@ pub struct ExportSource {
     pub noise: NoiseSigma,
     /// Raster mặt nạ theo thứ tự `params.masks` (xem `Session::mask_rasters`).
     pub mask_rasters: Vec<Option<Arc<MaskRaster>>>,
+    /// Thông tin chụp, sao/nhãn ghi vào file xuất.
+    pub photo: exif::PhotoMeta,
+}
+
+/// Thông tin chụp của ảnh `path` cho file xuất: từ metadata giải mã, ngày chụp đọc nhanh từ file,
+/// sao/nhãn đang hiển thị trong thư viện.
+fn photo_meta(path: &Path, meta: &Metadata) -> exif::PhotoMeta {
+    let datetime =
+        path.to_str().and_then(|p| rawka_sys::read_info(p).ok()).and_then(|i| rawka_sys::local_datetime(i.timestamp));
+    exif::PhotoMeta {
+        make: meta.make.clone(),
+        model: meta.model.clone(),
+        lens: meta.lens.clone(),
+        iso: meta.iso,
+        shutter_s: meta.shutter_s,
+        aperture: meta.aperture,
+        focal_mm: meta.focal_mm,
+        datetime,
+        library: xmp::effective(path, params::load_library_meta(path)),
+    }
 }
 
 /// Xuất JPEG sRGB kích thước đầy đủ (xem `export::export` cho các tuỳ chọn khác).
@@ -691,6 +719,11 @@ mod tests {
         full.hsl.hue = [20.0, -40.0, 0.0, 60.0, 0.0, -30.0, 0.0, 10.0];
         full.hsl.saturation = [-50.0, 30.0, 80.0, -100.0, 0.0, 40.0, 0.0, 0.0];
         full.hsl.luminance = [0.0, 50.0, -30.0, 0.0, 70.0, -60.0, 20.0, 0.0];
+        full.saturation = 25.0;
+        full.vibrance = 60.0;
+        // Chỉ bão hoà/vibrance (không HSL theo dải), và sigmoid từng kênh như sidecar cũ.
+        let color_only = EditParams { saturation: -40.0, vibrance: -30.0, hue_preserve: 0.0, ..base.clone() };
+        let half_hp = EditParams { hue_preserve: 50.0, ..full.clone() };
         // Ảnh thử có màu thật (không chỉ xám) để HSL có việc làm.
         let data: Vec<f32> = (0..300)
             .map(|i| {
@@ -701,7 +734,7 @@ mod tests {
             })
             .collect();
         gpu.load(&data, 10, 10).unwrap();
-        for p in [base, full] {
+        for p in [base, full, color_only, half_hp] {
             let c = DevelopConstants::from_params(&p);
             let g = gpu.render(&c).unwrap();
             let cpu = pipeline::render_rgba8_cpu(&data, &c);

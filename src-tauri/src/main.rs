@@ -246,7 +246,7 @@ async fn export_image(
     .await
 }
 
-/// Cờ huỷ xuất hàng loạt (kiểm tra giữa hai ảnh).
+/// Cờ huỷ xuất hàng loạt (kiểm tra trước mỗi ảnh).
 static EXPORT_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[derive(Clone, Serialize)]
@@ -266,8 +266,8 @@ struct BatchResult {
     ms: u128,
 }
 
-/// Xuất nhiều file RAW theo sidecar của từng file vào `out_dir`, lần lượt từng ảnh (mỗi ảnh đã
-/// chạy đa luồng). Phát sự kiện "export-progress" sau mỗi ảnh.
+/// Xuất nhiều file RAW theo sidecar của từng file vào `out_dir`, vài ảnh cùng lúc (xem
+/// export::batch_workers). Phát sự kiện "export-progress" sau mỗi ảnh.
 #[tauri::command]
 async fn export_batch(
     paths: Vec<String>,
@@ -281,21 +281,20 @@ async fn export_batch(
         let t = std::time::Instant::now();
         let dir = PathBuf::from(&out_dir);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let mut res = BatchResult { exported: Vec::new(), failed: Vec::new(), cancelled: false, ms: 0 };
         let total = paths.len();
-        for (k, p) in paths.into_iter().enumerate() {
-            if EXPORT_CANCEL.load(Ordering::SeqCst) {
-                res.cancelled = true;
-                break;
-            }
-            match rawka_engine::export::export_file(&PathBuf::from(&p), &dir, &options) {
-                Ok(out) => res.exported.push(out.to_string_lossy().into_owned()),
-                Err(e) => res.failed.push((p.clone(), e.to_string())),
-            }
-            let _ = app.emit("export-progress", ExportProgress { done: k + 1, total, path: p });
-        }
-        res.ms = t.elapsed().as_millis();
-        Ok(res)
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        let workers = rawka_engine::export::batch_workers();
+        let r = rawka_engine::export::export_batch(&paths, &dir, &options, workers, &EXPORT_CANCEL, |done, p| {
+            let path = p.to_string_lossy().into_owned();
+            let _ = app.emit("export-progress", ExportProgress { done, total, path });
+        });
+        let s = |p: &PathBuf| p.to_string_lossy().into_owned();
+        Ok(BatchResult {
+            exported: r.exported.iter().map(s).collect(),
+            failed: r.failed.iter().map(|(p, e)| (s(p), e.clone())).collect(),
+            cancelled: r.cancelled,
+            ms: t.elapsed().as_millis(),
+        })
     })
     .await
 }
@@ -397,12 +396,14 @@ async fn library_store_edited_thumb(
 
 /// Đặt sao (0..5) và/hoặc nhãn màu cho nhiều ảnh (ghi vào sidecar).
 /// `label`: bỏ trống = giữ nguyên, "" = bỏ nhãn, "red" | "yellow" | "green" | "blue" | "purple".
+/// `write_xmp`: ghi cả ra file `.xmp` đi kèm cho phần mềm khác (mặc định có).
 #[tauri::command]
 async fn library_set_meta(
     paths: Vec<String>,
     rating: Option<u8>,
     label: Option<String>,
     flag: Option<String>,
+    write_xmp: Option<bool>,
     cat: State<'_, SharedCatalog>,
 ) -> Result<Vec<(String, String)>, String> {
     let label = match label.as_deref() {
@@ -424,7 +425,8 @@ async fn library_set_meta(
     let cat = Arc::clone(&cat);
     blocking(move || {
         let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-        let failed = library::set_library_meta(&paths, library::MetaChange { rating, label, flag });
+        let change = library::MetaChange { rating, label, flag, write_xmp: write_xmp.unwrap_or(true) };
+        let failed = library::set_library_meta(&paths, change);
         if let Ok(mut c) = cat.lock() {
             let _ = c.refresh(&paths);
         }

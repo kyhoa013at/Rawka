@@ -27,7 +27,7 @@ struct Params {
     row0: vec4<f32>,
     row1: vec4<f32>,
     row2: vec4<f32>,
-    // x = c (độ dốc sigmoid), y = a, z = k, w = không dùng
+    // x = c (độ dốc sigmoid), y = a, z = k, w = mức giữ sắc độ (0..1)
     tone: vec4<f32>,
     // x = số điểm ảnh, y = chiều rộng dispatch, z = kích thước LUT mỗi kênh,
     // w = cờ: bit 0 = có LUT tông, bit 1 = có HSL
@@ -39,6 +39,8 @@ struct Params {
     m2_inv: array<vec4<f32>, 3>,
     // Mỗi dải: x = xoay sắc (rad), y = bão hoà, z = độ sáng, w = tâm dải (độ)
     bands: array<vec4<f32>, 8>,
+    // x = bão hoà chung, y = vibrance (-1..1)
+    color: vec4<f32>,
     // Ánh xạ điểm ảnh (i, j) -> điểm ảnh nguồn: aff0 = (p0.x, p0.y, di.x, di.y),
     // aff1 = (dj.x, dj.y, rộng nguồn, cao nguồn)
     aff0: vec4<f32>,
@@ -56,6 +58,8 @@ struct Params {
 
 const PERCEPTUAL_GAMMA: f32 = 2.2;
 const PI: f32 = 3.14159265358979;
+const SKIN_HUE_DEG: f32 = 55.0;
+const VIBRANCE_CHROMA: f32 = 0.2;
 const LUMA = vec3<f32>(0.2627, 0.6780, 0.0593);
 const OVERLAY_RGB = vec3<f32>(1.0, 0.08, 0.08);
 const OVERLAY_ALPHA: f32 = 0.55;
@@ -78,6 +82,53 @@ const REC2020_TO_SRGB = mat3x3<f32>(
 fn tone(x: f32) -> f32 {
     let xc = pow(max(x, 0.0), params.tone.x);
     return min(params.tone.y * xc / (xc + params.tone.z), 1.0);
+}
+
+// Chỉ số kênh (lớn nhất, giữa, nhỏ nhất), khớp `order3` trong pipeline.rs.
+fn order3(v: vec3<f32>) -> vec3<u32> {
+    if (v.x >= v.y) {
+        if (v.y >= v.z) {
+            return vec3<u32>(0u, 1u, 2u);
+        } else if (v.x >= v.z) {
+            return vec3<u32>(0u, 2u, 1u);
+        }
+        return vec3<u32>(2u, 0u, 1u);
+    } else if (v.x >= v.z) {
+        return vec3<u32>(1u, 0u, 2u);
+    } else if (v.y >= v.z) {
+        return vec3<u32>(1u, 2u, 0u);
+    }
+    return vec3<u32>(2u, 1u, 0u);
+}
+
+// Sigmoid từng kênh rồi dựng lại kênh giữa để giữ sắc độ (khớp DevelopConstants::tone_rgb).
+fn tone_rgb(v: vec3<f32>) -> vec3<f32> {
+    var d = vec3<f32>(tone(v.x), tone(v.y), tone(v.z));
+    let hp = params.tone.w;
+    if (hp <= 0.0) {
+        return d;
+    }
+    let o = order3(v);
+    let x_hi = max(v[o.x], 0.0);
+    let x_lo = max(v[o.z], 0.0);
+    let span = x_hi - x_lo;
+    if (span > 1e-9) {
+        let r = clamp((max(v[o.y], 0.0) - x_lo) / span, 0.0, 1.0);
+        let target_v = d[o.z] + (d[o.x] - d[o.z]) * r;
+        d[o.y] += (target_v - d[o.y]) * hp;
+    }
+    return d;
+}
+
+// Hệ số nhân chroma của bão hoà chung + vibrance (khớp global_color_scale trong pipeline.rs).
+fn global_color_scale(a: f32, b: f32, hue_deg: f32) -> f32 {
+    var v = params.color.y;
+    if (v > 0.0) {
+        let d = abs((hue_deg - SKIN_HUE_DEG + 540.0) % 360.0 - 180.0);
+        v *= 1.0 - 0.6 * (1.0 - smoothstep(10.0, 40.0, d));
+    }
+    let c = sqrt(a * a + b * b);
+    return max((1.0 + params.color.x) * (1.0 + v * (1.0 - smoothstep(0.0, VIBRANCE_CHROMA, c))), 0.0);
 }
 
 fn lut_lookup(ch: u32, y: f32) -> f32 {
@@ -140,7 +191,8 @@ fn hsl(rgb: vec3<f32>) -> vec3<f32> {
     let cs = cos(adj.x * k);
     let a = (lab.y * cs - lab.z * sn) * sat;
     let b = (lab.y * sn + lab.z * cs) * sat;
-    let lms = mrows(params.m2_inv, vec3<f32>(l, a, b));
+    let g = global_color_scale(a, b, hue);
+    let lms = mrows(params.m2_inv, vec3<f32>(l, a * g, b * g));
     return mrows(params.m1_inv, lms * lms * lms);
 }
 
@@ -219,7 +271,7 @@ fn display_adjust(d0: vec3<f32>, disp: vec4<f32>) -> vec3<f32> {
 }
 
 fn finish(v: vec3<f32>) -> vec3<f32> {
-    var d = vec3<f32>(tone(v.x), tone(v.y), tone(v.z));
+    var d = tone_rgb(v);
     if ((params.dims.w & 1u) != 0u) {
         d = vec3<f32>(lut_lookup(0u, d.x), lut_lookup(1u, d.y), lut_lookup(2u, d.z));
     }
