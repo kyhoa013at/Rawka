@@ -27,6 +27,8 @@
   học máy); đảo ngược, giới hạn theo độ sáng, lượng; mỗi mặt nạ có phơi sáng, nhiệt độ, tint, tương
   phản, vùng sáng/tối, bão hoà. Toạ độ mặt nạ theo ảnh nguồn nên cắt/xoay sau vẫn bám đúng chỗ.
   Chạy trên GPU (xem trước), CPU (xem 100%, xuất) với test đối chiếu; lớp phủ đỏ xem vùng chọn (phím O).
+- Hồ sơ màu DCP (Adobe Standard, Camera Standard/Landscape/…, hồ sơ tự tạo): ma trận + HueSatMap
+  + LookTable, chọn trong thẻ Cơ bản.
 - Xuất JPEG / TIFF 16-bit, sRGB / Display P3 / Adobe RGB / ProPhoto, thu nhỏ theo cạnh dài, xuất
   hàng loạt từ Thư viện (có tiến độ, huỷ được).
 - Khôi phục vùng cháy khi giải mã (opposed inpainting), bật/tắt trong thẻ Chi tiết; ảnh chỉnh từ
@@ -36,8 +38,8 @@
 
 1. **Demosaic**: AMaZE (cần cài đặt riêng vì bản có sẵn là GPL-3); demosaic X-Trans riêng.
    Giảm nhiễu nâng cao (non-local means trên GPU), thẳng ảnh tự động bằng phát hiện đường.
-2. **Hồ sơ DNG/DCP**: đọc ColorMatrix1/2 + ForwardMatrix, nội suy theo nhiệt độ màu; HueSatMap /
-   LookTable (3D LUT) trên GPU. Cân trắng tuyệt đối theo Kelvin thay vì tương đối.
+2. **Hồ sơ màu**: đường cong tông + BaselineExposureOffset của DCP (tuỳ chọn thay sigmoid); hồ sơ
+   nhúng trong file DNG; cân trắng tuyệt đối theo Kelvin thay vì tương đối.
 3. **Vùng cháy**: khôi phục cả chỗ ba kênh đều cháy (lan sắc độ/độ sáng từ viền vào, inpainting
    theo đoạn), thay vì chỉ dùng sắc độ trung bình.
 4. **Thêm công cụ**: vibrance/saturation, vùng sáng/tối cục bộ (local tone mapping), độ nét;

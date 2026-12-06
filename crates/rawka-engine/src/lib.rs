@@ -6,6 +6,7 @@
 //! - `library`: thư viện ảnh (quét thư mục, thumbnail, sao/nhãn màu)
 //! - `Engine`: phiên làm việc với một ảnh (mở, xem trước, xuất)
 
+pub mod dcp;
 pub mod denoise;
 pub mod export;
 pub mod geometry;
@@ -127,15 +128,17 @@ impl PreviewFrame {
 }
 
 /// Tuỳ chọn giải mã của ảnh đang mở; đổi thì phải giải mã lại.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct DecodeSettings {
     demosaic: DemosaicMethod,
     highlights: bool,
+    /// Tên hồ sơ DCP (rỗng = ma trận LibRaw).
+    profile: String,
 }
 
 impl DecodeSettings {
     fn of(p: &EditParams) -> Self {
-        DecodeSettings { demosaic: p.demosaic, highlights: p.highlight_reconstruction }
+        DecodeSettings { demosaic: p.demosaic, highlights: p.highlight_reconstruction, profile: p.profile.clone() }
     }
 }
 
@@ -270,14 +273,28 @@ fn base_key(p: &EditParams) -> String {
         p.nr_chroma,
         p.demosaic,
         p.highlight_reconstruction,
+        &p.profile,
     ))
     .unwrap_or_default()
 }
 
-fn decode(path: &Path, d: DecodeSettings) -> Result<(LinearImage, Metadata)> {
+fn decode(path: &Path, d: &DecodeSettings) -> Result<(LinearImage, Metadata)> {
     let path_str = path.to_str().ok_or_else(|| std::io::Error::other("đường dẫn không phải UTF-8"))?;
     let opts = DecodeOptions { half_size: false, demosaic: d.demosaic.to_core(), reconstruct_highlights: d.highlights };
-    Ok(rawka_sys::decode_file(path_str, opts)?)
+    let (mut img, meta) = rawka_sys::decode_file(path_str, opts)?;
+    if !d.profile.is_empty() {
+        let t0 = std::time::Instant::now();
+        let t = dcp::find(&meta.make, &meta.model, &d.profile)
+            .and_then(|p| dcp::ProfileTransform::new(&p, &meta.cam_to_rec2020, &meta.wb_as_shot));
+        match t {
+            Some(t) => {
+                t.apply(&mut img.data);
+                log::info!("áp hồ sơ \"{}\" trong {} ms", d.profile, t0.elapsed().as_millis());
+            }
+            None => log::warn!("không tìm thấy/không dùng được hồ sơ \"{}\": dùng ma trận LibRaw", d.profile),
+        }
+    }
+    Ok((img, meta))
 }
 
 fn develop_cpu(lin: &LinearImage, consts: &DevelopConstants, loc: Option<(&Locals, &PixelMap)>) -> PreviewFrame {
@@ -331,7 +348,7 @@ impl Engine {
         let params = sidecar.as_ref().map(|s| s.params.clone()).unwrap_or_default();
         let (history, history_index) = sidecar.map(|s| (s.history, s.history_index)).unwrap_or_default();
         let settings = DecodeSettings::of(&params.sanitized());
-        let (full, meta) = decode(path, settings)?;
+        let (full, meta) = decode(path, &settings)?;
         let decode_ms = t0.elapsed().as_millis();
         let (lens_status, lens_profile) = if !has_lensfun() {
             (LensStatus::Unsupported, None)
@@ -421,16 +438,17 @@ impl Engine {
         // Ảnh làm việc cũ có thể còn được giữ bởi một lần xuất file đang chạy (Arc); khi đó
         // bộ nhớ được trả lại lúc xuất xong.
         drop((s.full, s.preview, s.preview_cache, s.detail_cache, s.mask_cache, s.sky_cache));
-        let (decoded, used) = match decode(&path, m) {
-            Ok(d) => (d, m),
+        let (decoded, used) = match decode(&path, &m) {
+            Ok(d) => (d, m.clone()),
             Err(e) => {
                 log::warn!("giải mã lại bằng {m:?} lỗi: {e}; khôi phục {old:?}");
-                (decode(&path, old)?, old)
+                (decode(&path, &old)?, old)
             }
         };
         let (full, meta) = decoded;
+        let ok = used == m;
         self.session = Some(Self::make_session(path, full, meta, used, lens_status, lens_profile));
-        if used != m {
+        if !ok {
             return Err(EngineError::Invalid(format!("không giải mã được với tuỳ chọn {m:?}")));
         }
         Ok(())
@@ -590,6 +608,11 @@ impl Engine {
         let noise = if params.nr_luma > 0.0 || params.nr_chroma > 0.0 { s.noise_full() } else { [0.0; 3] };
         let mask_rasters = s.mask_rasters(&params.sanitized());
         Ok(ExportSource { full: Arc::clone(&s.full), meta: s.meta.clone(), noise, mask_rasters })
+    }
+
+    /// Hồ sơ DCP tìm được cho máy của ảnh đang mở.
+    pub fn profiles(&self) -> Vec<dcp::ProfileInfo> {
+        self.session.as_ref().map(|s| dcp::profiles_for(&s.meta.make, &s.meta.model)).unwrap_or_default()
     }
 
     pub fn current_path(&self) -> Option<&Path> {

@@ -137,6 +137,8 @@ pub struct EditParams {
     /// bật; sidecar cũ không có trường này thì là tắt, để ảnh đã chỉnh giữ nguyên như trước.
     #[serde(default)]
     pub highlight_reconstruction: bool,
+    /// Tên hồ sơ màu DCP của máy (xem `dcp`); rỗng = ma trận màu của LibRaw. Đổi thì giải mã lại.
+    pub profile: String,
     /// Mặt nạ chỉnh cục bộ (tối đa `MAX_MASKS`).
     pub masks: Vec<Mask>,
 }
@@ -163,6 +165,7 @@ impl Default for EditParams {
             nr_chroma: 25.0,
             demosaic: DemosaicMethod::default(),
             highlight_reconstruction: true,
+            profile: String::new(),
             masks: Vec::new(),
         }
     }

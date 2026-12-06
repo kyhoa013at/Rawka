@@ -91,6 +91,12 @@
       </section>
       <section class="card">
         <h3>Cơ bản <button id="btn-reset" class="link">Đặt lại</button></h3>
+        <label class="field">Hồ sơ màu
+          <select id="profile" title="Hồ sơ màu DCP của máy ảnh (đổi sẽ giải mã lại ảnh)">
+            <option value="">Mặc định (LibRaw)</option>
+          </select>
+        </label>
+        <div class="hint"><span id="profile-hint"></span> <button id="profile-dirs" class="link" title="Thêm thư mục chứa file .dcp (tìm cả thư mục con)">Thư mục hồ sơ…</button></div>
         <div class="group-label">Cân bằng trắng</div>
         <div class="slider" data-key="temperature" data-min="-100" data-max="100" data-step="1" data-label="Nhiệt độ" data-class="temp"></div>
         <div class="slider" data-key="tint" data-min="-100" data-max="100" data-step="1" data-label="Tint" data-class="tint"></div>

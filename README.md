@@ -63,8 +63,11 @@ cắt màu bão hoà):
    mức bão hoà của kênh cháy sớm nhất và dựng lại kênh bị cắt từ hai kênh còn lại cộng sắc độ đo ở
    viền vùng cháy ("opposed inpainting"); kéo thanh Trắng âm để đưa vùng đó về lại.
 2. **Ma trận màu** (C++, float): camera RGB → sRGB tuyến tính (ma trận của LibRaw, từ
-   ColorMatrix của DNG/Adobe) → Rec.2020. Đây là chỗ sẽ cắm hồ sơ **DNG/DCP** (ForwardMatrix,
-   HueSatMap, LookTable).
+   ColorMatrix của DNG/Adobe) → Rec.2020. Tuỳ chọn **hồ sơ DCP** (`dcp.rs`): đọc ColorMatrix /
+   ForwardMatrix 1–2, tìm điểm trắng từ cân trắng máy rồi nội suy theo nhiệt độ màu, áp
+   HueSatMap và LookTable trong ProPhoto tuyến tính (HSV) như DNG SDK. Hồ sơ được tìm trong thư
+   mục của ứng dụng, chỗ Adobe cài hồ sơ, `/usr/share/rawtherapee/dcpprofiles` và thư mục người
+   dùng thêm (tên file hoặc thư mục cần chứa tên máy). Chưa áp đường cong tông của hồ sơ.
 3. **Giảm nhiễu** (tuỳ chọn, `denoise.rs`): wavelet à trous 5 mức trên miền ổn định phương sai,
    tách độ sáng/màu, ngưỡng theo nhiễu ước lượng (MAD) của ảnh.
 4. **Hiệu chỉnh ống kính** (Lensfun, tuỳ chọn): tối góc, quang sai màu ngang, méo hình; tính

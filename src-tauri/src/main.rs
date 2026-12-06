@@ -49,6 +49,51 @@ async fn app_info(engine: State<'_, SharedEngine>) -> Result<AppInfo, String> {
     })
 }
 
+/// Thư mục hồ sơ DCP mặc định: thư mục của ứng dụng, chỗ Adobe Camera Raw / DNG Converter cài
+/// hồ sơ, và hồ sơ đi kèm RawTherapee (Linux). Chỉ giữ thư mục có thật.
+fn default_profile_dirs(app: &tauri::AppHandle) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Ok(d) = app.path().app_config_dir() {
+        v.push(d.join("profiles"));
+    }
+    if cfg!(windows) {
+        v.push(PathBuf::from(r"C:\ProgramData\Adobe\CameraRaw\CameraProfiles"));
+    }
+    if cfg!(target_os = "macos") {
+        v.push(PathBuf::from("/Library/Application Support/Adobe/CameraRaw/CameraProfiles"));
+        if let Ok(h) = app.path().home_dir() {
+            v.push(h.join("Library/Application Support/Adobe/CameraRaw/CameraProfiles"));
+        }
+    }
+    if cfg!(target_os = "linux") {
+        v.push(PathBuf::from("/usr/share/rawtherapee/dcpprofiles"));
+    }
+    v.retain(|d| d.is_dir());
+    v
+}
+
+/// Đặt thư mục tìm hồ sơ DCP = mặc định + `extra` (người dùng thêm). Trả về danh sách đang dùng.
+#[tauri::command]
+fn set_profile_dirs(extra: Vec<String>, app: tauri::AppHandle) -> Vec<String> {
+    let mut dirs = default_profile_dirs(&app);
+    for e in extra {
+        let p = PathBuf::from(e);
+        if p.is_dir() && !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    }
+    let names = dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect();
+    rawka_engine::dcp::set_search_dirs(dirs);
+    names
+}
+
+/// Hồ sơ DCP cho máy của ảnh đang mở.
+#[tauri::command]
+async fn list_profiles(engine: State<'_, SharedEngine>) -> Result<Vec<rawka_engine::dcp::ProfileInfo>, String> {
+    let engine = Arc::clone(&engine);
+    blocking(move || Ok(lock(&engine)?.profiles())).await
+}
+
 #[tauri::command]
 async fn open_raw(path: String, engine: State<'_, SharedEngine>) -> Result<OpenInfo, String> {
     let engine = Arc::clone(&engine);
@@ -336,6 +381,9 @@ fn main() {
                 .map(|d| d.join("thumbs"))
                 .unwrap_or_else(|_| std::env::temp_dir().join("rawka-thumbs"));
             app.manage(Arc::new(ThumbCache::new(dir)));
+            // Giao diện gọi set_profile_dirs lúc khởi động (kèm thư mục người dùng thêm); đặt
+            // trước phần mặc định phòng khi ảnh được mở trước đó.
+            rawka_engine::dcp::set_search_dirs(default_profile_dirs(app.handle()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -351,6 +399,8 @@ fn main() {
             delete_preset,
             apply_preset_to_files,
             export_image,
+            set_profile_dirs,
+            list_profiles,
             export_batch,
             cancel_export,
             library_home,
