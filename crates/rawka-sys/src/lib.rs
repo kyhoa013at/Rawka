@@ -484,14 +484,24 @@ pub fn lens_correct_region(
 
 /// Rec.2020 tuyến tính (0..1) -> sRGB 8-bit qua LittleCMS.
 pub fn rec2020_to_srgb8(src: &[f32]) -> Result<Vec<u8>, CoreError> {
+    let mut dst = vec![0u8; src.len() / 3 * 3];
+    rec2020_to_srgb8_into(src, &mut dst)?;
+    Ok(dst)
+}
+
+/// Như `rec2020_to_srgb8`, ghi vào `dst` (cùng số điểm ảnh với `src`). An toàn khi gọi song song
+/// từ nhiều luồng (transform LittleCMS tạo với `cmsFLAGS_NOCACHE`).
+pub fn rec2020_to_srgb8_into(src: &[f32], dst: &mut [u8]) -> Result<(), CoreError> {
     let n = src.len() / 3;
-    let mut dst = vec![0u8; n * 3];
+    if dst.len() != n * 3 {
+        return Err(CoreError { code: ffi::RK_ERR_ARG, message: "kích thước bộ đệm không khớp".into() });
+    }
     let mut err = ErrBuf::new();
     let rc = unsafe { ffi::rk_rec2020_to_srgb8(src.as_ptr(), dst.as_mut_ptr(), n, err.ptr(), 512) };
     if rc != ffi::RK_OK {
         return Err(err.into_error(rc));
     }
-    Ok(dst)
+    Ok(())
 }
 
 /// Hồ sơ ICC sRGB để nhúng vào file xuất.
