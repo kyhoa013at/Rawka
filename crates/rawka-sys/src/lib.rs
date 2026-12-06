@@ -109,15 +109,6 @@ pub mod ffi {
         pub fn rk_image_width(img: *const rk_image) -> i32;
         pub fn rk_image_height(img: *const rk_image) -> i32;
         pub fn rk_image_data(img: *mut rk_image) -> *mut f32;
-        pub fn rk_lens_correct(
-            rgb: *mut f32,
-            width: i32,
-            height: i32,
-            meta: *const rk_metadata,
-            flags: i32,
-            err: *mut c_char,
-            err_len: usize,
-        ) -> c_int;
         pub fn rk_has_lensfun() -> c_int;
         pub fn rk_lens_find(
             meta: *const rk_metadata,
@@ -351,30 +342,6 @@ pub fn decode_file(path: &str, opts: DecodeOptions) -> Result<(LinearImage, Meta
     // SAFETY: khi trả RK_OK, lõi đã ghi đủ w*h*3 float vào bộ đệm (xem rawka_core.h).
     unsafe { buf.set_len(len) };
     Ok((LinearImage { width: w as u32, height: h as u32, data: buf }, meta.into()))
-}
-
-/// Kết quả sửa lỗi ống kính.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LensResult {
-    Applied,
-    NoProfile,
-}
-
-/// Sửa lỗi ống kính tại chỗ. `flags` là tổ hợp `ffi::RK_LENS_*`.
-pub fn lens_correct(img: &mut LinearImage, meta: &Metadata, flags: i32) -> Result<LensResult, CoreError> {
-    let raw = match meta.raw {
-        Some(RawMeta(m)) => m,
-        None => return Ok(LensResult::NoProfile),
-    };
-    let mut err = ErrBuf::new();
-    let rc = unsafe {
-        ffi::rk_lens_correct(img.data.as_mut_ptr(), img.width as i32, img.height as i32, &raw, flags, err.ptr(), 512)
-    };
-    match rc {
-        ffi::RK_OK => Ok(LensResult::Applied),
-        ffi::RK_NO_PROFILE => Ok(LensResult::NoProfile),
-        _ => Err(err.into_error(rc)),
-    }
 }
 
 /// Vùng chữ nhật theo điểm ảnh: x, y, rộng, cao.

@@ -55,11 +55,7 @@ async fn open_raw(path: String, engine: State<'_, SharedEngine>) -> Result<OpenI
 }
 
 fn frame_response(frame: PreviewFrame) -> Response {
-    let mut out = Vec::with_capacity(8 + frame.rgba.len());
-    out.extend_from_slice(&frame.width.to_le_bytes());
-    out.extend_from_slice(&frame.height.to_le_bytes());
-    out.extend_from_slice(&frame.rgba);
-    Response::new(out)
+    Response::new(frame.into_ipc_bytes())
 }
 
 /// Trả về ảnh xem trước dạng nhị phân: [rộng u32 LE][cao u32 LE][RGBA8...].

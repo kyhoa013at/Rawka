@@ -84,16 +84,12 @@ int32_t rk_image_height(const rk_image* img);
 float* rk_image_data(rk_image* img);
 
 /*
- * Sửa lỗi ống kính tại chỗ (méo hình, quang sai màu, tối góc) bằng Lensfun.
- * flags: tổ hợp RK_LENS_*. Trả về RK_NO_PROFILE nếu không tìm thấy hồ sơ,
- * RK_ERR_UNSUPPORTED nếu bản build không có Lensfun.
+ * Sửa lỗi ống kính (méo hình, quang sai màu, tối góc) bằng Lensfun, xem rk_lens_correct_region.
+ * flags: tổ hợp RK_LENS_*.
  */
 #define RK_LENS_DISTORTION 1
 #define RK_LENS_TCA 2
 #define RK_LENS_VIGNETTING 4
-int rk_lens_correct(float* rgb, int32_t width, int32_t height,
-                    const rk_metadata* meta, int32_t flags,
-                    char* err, size_t err_len);
 /*
  * Tra hồ sơ ống kính. Ghi tên ống kính khớp trong Lensfun vào `name`.
  * Trả về RK_OK, RK_NO_PROFILE hoặc RK_ERR_UNSUPPORTED.

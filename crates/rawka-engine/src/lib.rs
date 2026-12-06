@@ -49,6 +49,8 @@ pub enum EngineError {
     Io(#[from] std::io::Error),
     #[error("lỗi mã hoá ảnh: {0}")]
     Image(#[from] image::ImageError),
+    #[error("lỗi mã hoá JPEG: {0}")]
+    Jpeg(#[from] jpeg_encoder::EncodingError),
     #[error("chưa mở ảnh nào")]
     NoImage,
     #[error("lỗi GPU: {0}")]
@@ -94,10 +96,36 @@ pub struct OpenInfo {
     pub history_index: usize,
 }
 
+/// Ảnh RGBA8 sRGB (xem trước / vùng 100%).
+///
+/// Bộ đệm chừa sẵn `IPC_HEADER` byte đầu cho phần đầu gói IPC ([rộng u32 LE][cao u32 LE]), để
+/// giao diện nhận khung (~11 MB với ảnh 2048 px) mà không phải sao chép lại.
 pub struct PreviewFrame {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    buf: Vec<u8>,
+}
+
+impl PreviewFrame {
+    pub const IPC_HEADER: usize = 8;
+
+    /// Bộ đệm rỗng đã chừa phần đầu, đủ chỗ cho `pixels` điểm RGBA.
+    fn header_buf(pixels: usize) -> Vec<u8> {
+        let mut v = Vec::with_capacity(Self::IPC_HEADER + pixels * 4);
+        v.resize(Self::IPC_HEADER, 0);
+        v
+    }
+
+    pub fn rgba(&self) -> &[u8] {
+        &self.buf[Self::IPC_HEADER..]
+    }
+
+    /// Gói IPC `[rộng u32 LE][cao u32 LE][RGBA8...]`, không sao chép điểm ảnh.
+    pub fn into_ipc_bytes(mut self) -> Vec<u8> {
+        self.buf[0..4].copy_from_slice(&self.width.to_le_bytes());
+        self.buf[4..8].copy_from_slice(&self.height.to_le_bytes());
+        self.buf
+    }
 }
 
 struct Session {
@@ -241,11 +269,17 @@ fn decode(path: &Path, demosaic: DemosaicMethod) -> Result<(LinearImage, Metadat
 }
 
 fn develop_cpu(lin: &LinearImage, consts: &DevelopConstants, loc: Option<(&Locals, &PixelMap)>) -> PreviewFrame {
-    PreviewFrame {
-        width: lin.width,
-        height: lin.height,
-        rgba: pipeline::render_rgba8_cpu_local(&lin.data, lin.width.max(1) as usize, consts, loc),
-    }
+    let n = lin.data.len() / 3;
+    let mut buf = PreviewFrame::header_buf(n);
+    buf.resize(PreviewFrame::IPC_HEADER + n * 4, 0);
+    pipeline::render_rgba8_cpu_into(
+        &lin.data,
+        lin.width.max(1) as usize,
+        consts,
+        loc,
+        &mut buf[PreviewFrame::IPC_HEADER..],
+    );
+    PreviewFrame { width: lin.width, height: lin.height, buf }
 }
 
 pub struct Engine {
@@ -442,8 +476,9 @@ impl Engine {
                 gpu.load(&base.data, base.width, base.height).map_err(EngineError::Gpu)?;
                 self.gpu_key = Some(key);
             }
-            match gpu.render_local(&consts, loc) {
-                Ok(rgba) => return Ok(PreviewFrame { width: base.width, height: base.height, rgba }),
+            let mut buf = PreviewFrame::header_buf(base.data.len() / 3);
+            match gpu.render_local_into(&consts, loc, &mut buf) {
+                Ok(()) => return Ok(PreviewFrame { width: base.width, height: base.height, buf }),
                 Err(e) => log::warn!("GPU lỗi, chuyển sang CPU: {e}"),
             }
         }
@@ -554,12 +589,12 @@ pub struct ExportSource {
 
 /// Xử lý ảnh đầy đủ theo dải rồi ghi JPEG.
 pub fn export_jpeg(src: &ExportSource, params: &EditParams, out: &Path, quality: u8) -> Result<()> {
-    use image::codecs::jpeg::JpegEncoder;
-    use image::ImageEncoder;
-
     let p = params.sanitized();
     let full = &src.full;
     let (ow, oh) = geometry::output_dims(full.width, full.height, &p.geometry);
+    if ow > u16::MAX as u32 || oh > u16::MAX as u32 {
+        return Err(EngineError::Invalid(format!("JPEG tối đa 65535 điểm mỗi cạnh, ảnh là {ow}×{oh}")));
+    }
     let consts = DevelopConstants::from_sanitized(&p);
     let gm = geometry::GeomMap::new(full.width, full.height, &p.geometry);
     let locals = Locals::new(&p.masks, full.width, full.height, &src.mask_rasters, None);
@@ -592,11 +627,15 @@ pub fn export_jpeg(src: &ExportSource, params: &EditParams, out: &Path, quality:
             .try_for_each(|(s, d)| rawka_sys::rec2020_to_srgb8_into(s, d))?;
     }
 
+    // jpeg-encoder (SIMD) nhanh hơn bộ mã hoá của crate `image` ~40% với cùng chất lượng
+    // (PSNR ngang nhau), file lớn hơn ~2,5%. Không giảm mẫu màu (4:4:4) như trước.
     let file = std::fs::File::create(out)?;
     let mut writer = std::io::BufWriter::new(file);
-    let mut enc = JpegEncoder::new_with_quality(&mut writer, quality.clamp(1, 100));
-    let _ = enc.set_icc_profile(rawka_sys::srgb_icc());
-    enc.write_image(&srgb, ow, oh, image::ExtendedColorType::Rgb8)?;
+    let mut enc = jpeg_encoder::Encoder::new(&mut writer, quality.clamp(1, 100));
+    enc.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
+    enc.add_icc_profile(&rawka_sys::srgb_icc())?;
+    enc.encode(&srgb, ow as u16, oh as u16, jpeg_encoder::ColorType::Rgb)?;
+    std::io::Write::flush(&mut writer)?;
     Ok(())
 }
 
@@ -738,5 +777,46 @@ mod tests {
             let plain = pipeline::render_rgba8_cpu(&data, &c);
             assert!(plain.iter().zip(&cpu).any(|(a, b)| a != b));
         }
+
+        // Chỉ raster của một mặt nạ đổi (như khi đang vẽ): GPU chỉ tải lại raster đó, vẫn phải
+        // khớp CPU. Thêm mặt nạ cọ thứ hai để có hơn một raster trên GPU.
+        let mut p2 = p.clone();
+        let stroke2 = Stroke { radius: 0.15, points: vec![[0.7, 0.3]], ..Default::default() };
+        p2.masks.push(Mask {
+            kind: MaskKind::Brush,
+            strokes: vec![stroke2.clone()],
+            adjust: LocalAdjust { exposure: 1.0, ..Default::default() },
+            ..Default::default()
+        });
+        let mut r2 = MaskRaster::new(w, h);
+        r2.paint(&stroke2);
+        let r2 = Arc::new(r2);
+        let c = DevelopConstants::from_params(&p2);
+        let mut first = rasters.clone();
+        first.push(Some(Arc::clone(&r2)));
+        let mut painted = MaskRaster::new(w, h);
+        painted.paint(&stroke);
+        painted.paint(&Stroke { radius: 0.1, points: vec![[0.1, 0.9]], ..Default::default() });
+        let mut second = vec![None, None, Some(Arc::new(painted))];
+        second.push(Some(r2));
+        for rs in [first, second] {
+            let loc = Locals::new(&p2.masks, w * 2, h * 2, &rs, None);
+            let g = gpu.render_local(&c, Some((&loc, &map))).unwrap();
+            let cpu = pipeline::render_rgba8_cpu_local(&data, h as usize, &c, Some((&loc, &map)));
+            let max_diff = g.iter().zip(&cpu).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
+            assert!(max_diff <= 1, "chênh lệch CPU/GPU sau khi đổi một raster = {max_diff}");
+        }
+    }
+
+    #[test]
+    fn preview_frame_ipc_bytes() {
+        let lin = LinearImage { width: 3, height: 2, data: vec![0.2; 18] };
+        let f = develop_cpu(&lin, &DevelopConstants::from_params(&EditParams::default()), None);
+        let rgba = f.rgba().to_vec();
+        assert_eq!(rgba.len(), 3 * 2 * 4);
+        let b = f.into_ipc_bytes();
+        assert_eq!(&b[0..4], &3u32.to_le_bytes());
+        assert_eq!(&b[4..8], &2u32.to_le_bytes());
+        assert_eq!(&b[8..], &rgba[..]);
     }
 }

@@ -20,3 +20,4 @@ bytemuck = { version = "1", features = ["derive"] }
 rayon = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 log = "0.4"
+jpeg-encoder = { version = "0.7.1", features = ["simd"] }
