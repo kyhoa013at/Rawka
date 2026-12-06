@@ -167,6 +167,8 @@ select {
 }
 .field { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; margin-top: 8px; }
 .wide-select { width: 100%; margin-bottom: 4px; }
+.learn-row { display: flex; gap: 6px; margin-top: 6px; }
+.learn-row button { flex: 1; }
 .export-dialog > form > .check { display: block; margin-top: 12px; }
 .lens-parts { display: grid; gap: 4px; margin: 8px 0 0 22px; font-size: 12px; }
 .lens-parts input:disabled + * , .lens-parts label:has(input:disabled) { opacity: .5; }

@@ -53,6 +53,17 @@
 - Thư viện: ghi sao/nhãn (cờ loại = -1) ra file `.xmp` đi kèm cho phần mềm khác: sửa đúng hai
   thuộc tính trong file có sẵn (Lightroom, darktable), hoặc tạo `ANH.xmp`; tắt được.
 
+## Đã có (v0.5)
+
+- Học màu (`colormatch`): ước lượng các thanh trượt sẵn có (cân trắng, đường cong RGB và R/G/B,
+  bão hoà, HSL 8 dải) để ảnh RAW giống một ảnh mẫu; kết quả chỉnh tiếp/lưu preset như thường,
+  thanh "Lượng" 0–100%.
+  - "Như máy ảnh": dùng JPEG nhúng trong file RAW. Ảnh mẫu cùng cảnh (kể cả bị xoay) được ghép
+    khớp từng điểm nên rất sát: lệch trung bình so với JPEG máy ảnh ~4–5/255 (chưa học: ~14).
+  - "Từ ảnh…": JPEG/PNG (theo hồ sơ ICC nhúng, ví dụ Display P3) hoặc file RAW khác (đã chỉnh:
+    develop theo sidecar; chưa chỉnh: JPEG nhúng). Khác cảnh thì so thống kê với giới hạn chặt
+    (tông da, cân trắng, độ dốc đường cong).
+
 ## Tiếp theo (gợi ý theo thứ tự)
 
 1. **Demosaic**: AMaZE (cần cài đặt riêng vì bản có sẵn là GPL-3); demosaic X-Trans riêng.
@@ -64,6 +75,7 @@
    theo đoạn), thay vì chỉ dùng sắc độ trung bình.
 4. **Thêm công cụ**: vùng sáng/tối cục bộ (local tone mapping), clarity/texture; mặt nạ: chọn chủ
    thể/người (cần mô hình ONNX), dải màu, độ nét/khử mờ cục bộ.
+   Học màu: chọn ảnh mẫu ngay trong Thư viện; học "phong cách riêng" từ các ảnh đã chỉnh.
 5. **Hiển thị trực tiếp trên surface wgpu** (không đọc ngược RGBA về CPU); chạy cả vùng 100% trên GPU.
 6. **Thư viện ảnh**: bộ sưu tập ảo, từ khoá; theo dõi thư mục (tự quét khi file đổi); dọn bộ đệm
    thumbnail cũ.

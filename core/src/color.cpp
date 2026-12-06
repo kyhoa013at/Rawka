@@ -160,3 +160,39 @@ extern "C" size_t rk_output_icc(int32_t space, uint8_t* buf, size_t cap) {
 }
 
 extern "C" size_t rk_srgb_icc(uint8_t* buf, size_t cap) { return rk_output_icc(RK_SPACE_SRGB, buf, cap); }
+
+extern "C" int rk_rgb8_to_rec2020(const uint8_t* icc, size_t icc_len, const uint8_t* src, float* dst,
+                                  size_t pixel_count, char* err, size_t err_len) {
+    if (!src || !dst) {
+        set_err(err, err_len, "tham số không hợp lệ");
+        return RK_ERR_ARG;
+    }
+    cmsHPROFILE in = nullptr;
+    if (icc && icc_len > 128) {
+        in = cmsOpenProfileFromMem(icc, static_cast<cmsUInt32Number>(icc_len));
+        // Ảnh mẫu chỉ có thể là RGB ở đây (Rust đã đổi ảnh xám sang RGB): bỏ hồ sơ khác loại.
+        if (in && (cmsGetColorSpace(in) != cmsSigRgbData || !cmsIsIntentSupported(in, INTENT_RELATIVE_COLORIMETRIC,
+                                                                                LCMS_USED_AS_INPUT))) {
+            cmsCloseProfile(in);
+            in = nullptr;
+        }
+    }
+    if (!in) in = cmsCreate_sRGBProfile();
+    cmsHPROFILE out = make_rec2020_linear();
+    cmsHTRANSFORM xf = (in && out) ? cmsCreateTransform(in, TYPE_RGB_8, out, TYPE_RGB_FLT, INTENT_RELATIVE_COLORIMETRIC,
+                                                         cmsFLAGS_NOCACHE)
+                                   : nullptr;
+    if (in) cmsCloseProfile(in);
+    if (out) cmsCloseProfile(out);
+    if (!xf) {
+        set_err(err, err_len, "không tạo được transform LittleCMS");
+        return RK_ERR_DECODE;
+    }
+    constexpr size_t kChunk = 64 * 1024;
+    for (size_t off = 0; off < pixel_count; off += kChunk) {
+        size_t n = std::min(kChunk, pixel_count - off);
+        cmsDoTransform(xf, src + off * 3, dst + off * 3, static_cast<cmsUInt32Number>(n));
+    }
+    cmsDeleteTransform(xf);
+    return RK_OK;
+}
