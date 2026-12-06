@@ -181,6 +181,7 @@ pub mod ffi {
             err_len: usize,
         ) -> c_int;
         pub fn rk_buffer_free(buf: *mut u8);
+        pub fn rk_read_info(path: *const c_char, info: *mut rk_thumb_info, err: *mut c_char, err_len: usize) -> c_int;
     }
 }
 
@@ -596,6 +597,36 @@ pub enum EmbeddedPreview {
 }
 
 /// Đọc ảnh xem trước nhúng + metadata. `Ok((info, None))` nếu file không có ảnh nhúng.
+fn thumb_info(raw: &ffi::rk_thumb_info) -> ThumbInfo {
+    ThumbInfo {
+        make: cstr_field(&raw.make),
+        model: cstr_field(&raw.model),
+        lens: cstr_field(&raw.lens),
+        iso: raw.iso,
+        shutter_s: raw.shutter_s,
+        aperture: raw.aperture,
+        focal_mm: raw.focal_mm,
+        timestamp: raw.timestamp,
+        width: raw.width.max(0) as u32,
+        height: raw.height.max(0) as u32,
+        flip: raw.flip,
+    }
+}
+
+/// Chỉ đọc metadata của file RAW (nhanh: không giải mã, không lấy ảnh nhúng).
+pub fn read_info(path: &str) -> Result<ThumbInfo, CoreError> {
+    let cpath = CString::new(path)
+        .map_err(|_| CoreError { code: ffi::RK_ERR_ARG, message: "đường dẫn chứa NUL".into() })?;
+    // SAFETY: rk_thumb_info là POD, toàn 0 là hợp lệ.
+    let mut raw: ffi::rk_thumb_info = unsafe { std::mem::zeroed() };
+    let mut err = ErrBuf::new();
+    let rc = unsafe { ffi::rk_read_info(cpath.as_ptr(), &mut raw, err.ptr(), 512) };
+    if rc != ffi::RK_OK {
+        return Err(err.into_error(rc));
+    }
+    Ok(thumb_info(&raw))
+}
+
 pub fn read_thumbnail(path: &str, min_edge: u32) -> Result<(ThumbInfo, Option<EmbeddedPreview>), CoreError> {
     let cpath = CString::new(path)
         .map_err(|_| CoreError { code: ffi::RK_ERR_ARG, message: "đường dẫn chứa NUL".into() })?;
@@ -626,19 +657,7 @@ pub fn read_thumbnail(path: &str, min_edge: u32) -> Result<(ThumbInfo, Option<Em
     if rc != ffi::RK_OK && rc != ffi::RK_NO_THUMB {
         return Err(err.into_error(rc));
     }
-    let info = ThumbInfo {
-        make: cstr_field(&raw.make),
-        model: cstr_field(&raw.model),
-        lens: cstr_field(&raw.lens),
-        iso: raw.iso,
-        shutter_s: raw.shutter_s,
-        aperture: raw.aperture,
-        focal_mm: raw.focal_mm,
-        timestamp: raw.timestamp,
-        width: raw.width.max(0) as u32,
-        height: raw.height.max(0) as u32,
-        flip: raw.flip,
-    };
+    let info = thumb_info(&raw);
     let preview = match (rc, bytes) {
         (ffi::RK_OK, Some(b)) => match raw.format {
             ffi::RK_THUMB_JPEG => Some(EmbeddedPreview::Jpeg(b)),

@@ -293,6 +293,14 @@ pub enum ColorLabel {
     Purple,
 }
 
+/// Cờ chọn/loại (phím P / X, U để bỏ).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Flag {
+    Pick,
+    Reject,
+}
+
 /// Thông tin thư viện của một ảnh. Không phải tham số chỉnh sửa: không vào lịch sử, không
 /// vào preset, và được giữ nguyên khi ghi tham số.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -301,6 +309,12 @@ pub struct LibraryMeta {
     /// Số sao 0..5.
     pub rating: u8,
     pub label: Option<ColorLabel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flag: Option<Flag>,
+    /// Đã đặt sao/nhãn/cờ trong Rawka. Chưa thì thư viện dùng sao/nhãn có sẵn trong file `.xmp`
+    /// đi kèm hoặc trong chính file RAW (xem `xmp`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub manual: bool,
 }
 
 impl LibraryMeta {

@@ -29,6 +29,9 @@
   Chạy trên GPU (xem trước), CPU (xem 100%, xuất) với test đối chiếu; lớp phủ đỏ xem vùng chọn (phím O).
 - Hồ sơ màu DCP (Adobe Standard, Camera Standard/Landscape/…, hồ sơ tự tạo): ma trận + HueSatMap
   + LookTable, chọn trong thẻ Cơ bản.
+- Thư viện: catalog SQLite (thêm thư mục kèm thư mục con, quét tăng dần, xem/tìm/lọc trên mọi thư
+  mục theo tên, máy, ống kính), cờ chọn/loại (P/X/U), đọc sao/nhãn từ file .xmp đi kèm, XMP nhúng
+  và thẻ EXIF Rating, thumbnail áp chỉnh màu (từ ảnh xem trước khi rời ảnh, hoặc dựng ở nền).
 - Xuất JPEG / TIFF 16-bit, sRGB / Display P3 / Adobe RGB / ProPhoto, thu nhỏ theo cạnh dài, xuất
   hàng loạt từ Thư viện (có tiến độ, huỷ được).
 - Khôi phục vùng cháy khi giải mã (opposed inpainting), bật/tắt trong thẻ Chi tiết; ảnh chỉnh từ
@@ -46,9 +49,8 @@
    mặt nạ: chọn chủ thể/người (cần mô hình ONNX), dải màu, độ nét/khử mờ cục bộ.
 5. **Sigmoid giữ sắc độ** (hue-preserving) thay cho áp dụng từng kênh.
 6. **Hiển thị trực tiếp trên surface wgpu** (không đọc ngược RGBA về CPU); chạy cả vùng 100% trên GPU.
-7. **Thư viện ảnh** (đã có bản đầu: duyệt thư mục, lưới thumbnail từ JPEG nhúng có bộ đệm, sao, nhãn
-   màu trong sidecar, lọc, sắp xếp). Còn: catalog SQLite để tìm trên nhiều thư mục, cờ chọn/loại,
-   thumbnail áp cả chỉnh màu, đọc sao từ XMP/máy ảnh.
+7. **Thư viện ảnh**: bộ sưu tập ảo, từ khoá; ghi sao/nhãn ngược ra XMP cho phần mềm khác; theo dõi
+   thư mục (tự quét khi file đổi); dọn bộ đệm thumbnail cũ.
 8. **Xuất**: siêu dữ liệu EXIF/XMP trong file xuất; làm nét khi thu nhỏ; xuất song song nhiều ảnh.
 9. **Bộ nhớ**: lưu ảnh làm việc dạng f16 hoặc theo ô để xử lý ảnh 60–100 MP.
 10. **CI Windows** (vcpkg) và đóng gói ký số.

@@ -186,6 +186,9 @@ int rk_read_thumbnail(const char* path_utf8, int32_t min_edge, uint8_t** out_dat
                       rk_thumb_info* info, char* err, size_t err_len);
 void rk_buffer_free(uint8_t* buf);
 
+/* Chỉ đọc metadata (như rk_read_thumbnail nhưng không lấy ảnh nhúng; các trường thumb_* = 0). */
+int rk_read_info(const char* path_utf8, rk_thumb_info* info, char* err, size_t err_len);
+
 #ifdef __cplusplus
 }
 #endif

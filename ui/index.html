@@ -222,7 +222,7 @@
       </section>
       <section class="card muted">
         <h3>Sắp có</h3>
-        <div class="hint">Độ nét, hồ sơ DCP.</div>
+        <div class="hint">Độ nét.</div>
       </section>
     </aside>
   </main>
@@ -236,6 +236,11 @@
           <span id="lib-path" class="lib-path-text">Chưa chọn thư mục</span>
         </div>
         <ul id="lib-folders" class="lib-folders"></ul>
+      </section>
+      <section class="card">
+        <h3>Catalog <button id="cat-add" class="link" title="Thêm thư mục đang xem (cả thư mục con) vào catalog để tìm, lọc trên nhiều thư mục">+ Thêm thư mục này</button></h3>
+        <ul id="cat-roots" class="lib-folders"></ul>
+        <div class="hint"><span id="cat-status"></span> <button id="cat-sync" class="link" title="Quét lại mọi thư mục trong catalog">Quét lại</button></div>
       </section>
       <section class="card">
         <h3>Gần đây</h3>
@@ -252,7 +257,14 @@
           <option value="edited">Đã chỉnh</option>
           <option value="unedited">Chưa chỉnh</option>
         </select>
-        <input id="lib-f-text" type="text" placeholder="Tìm tên file" spellcheck="false" />
+        <select id="lib-f-flag" title="Lọc theo cờ (P chọn, X loại, U bỏ cờ)">
+          <option value="all">Mọi cờ</option>
+          <option value="no-reject">Ẩn ảnh bị loại</option>
+          <option value="pick">Ảnh được chọn</option>
+          <option value="reject">Ảnh bị loại</option>
+          <option value="none">Chưa gắn cờ</option>
+        </select>
+        <input id="lib-f-text" type="text" placeholder="Tìm tên file, máy, ống kính" spellcheck="false" />
         <span class="spacer"></span>
         <select id="lib-sort" title="Sắp xếp">
           <option value="name">Tên file</option>
@@ -275,6 +287,10 @@
         <div class="lib-rate">
           <div id="lib-rate-stars" class="lib-stars big"></div>
           <div id="lib-rate-labels" class="lib-labels"></div>
+          <div class="lib-flags">
+            <button id="lib-flag-pick" class="chip-flag" title="Chọn (P)">⚑ Chọn</button>
+            <button id="lib-flag-reject" class="chip-flag" title="Loại (X); U để bỏ cờ">✕ Loại</button>
+          </div>
         </div>
         <button id="lib-open" class="primary wide" disabled>Mở trong Chỉnh sửa</button>
         <button id="lib-export" class="wide" disabled title="Xuất các ảnh đã chọn theo chỉnh sửa đã lưu (Ctrl+Shift+E)">Xuất ảnh đã chọn…</button>
@@ -287,6 +303,7 @@
         <h3>Phím tắt</h3>
         <div class="hint lib-keys">
           <b>0–5</b> chấm sao · <b>6–9</b> nhãn đỏ, vàng, lục, lam<br />
+          <b>P</b> chọn · <b>X</b> loại · <b>U</b> bỏ cờ · <b>Ctrl+Shift+E</b> xuất ảnh đã chọn<br />
           <b>Mũi tên</b> chọn ảnh · <b>Shift/Ctrl + nhấp</b> chọn nhiều · <b>Ctrl+A</b> chọn hết<br />
           <b>Enter</b> hoặc nhấp đúp: mở chỉnh sửa · <b>G</b> thư viện · <b>D</b> chỉnh sửa
         </div>

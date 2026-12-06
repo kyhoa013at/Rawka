@@ -7,10 +7,11 @@
 //! không chặn giao diện.
 
 use rawka_engine::{
+    catalog::{self, Catalog, CatalogPhoto, RootInfo, SyncStats},
     export::ExportOptions,
     history::PackedHistory,
     library::{self, FolderListing, ThumbCache},
-    params::{ColorLabel, EditParams},
+    params::{ColorLabel, EditParams, Flag},
     presets::{self, Preset},
     Engine, LensStatus, OpenInfo, PreviewFrame,
 };
@@ -320,17 +321,76 @@ async fn library_scan(path: String) -> Result<FolderListing, String> {
 
 /// Thumbnail dạng nhị phân: [độ dài JSON u32 LE][JSON thông tin chụp][JPEG].
 #[tauri::command]
-async fn library_thumb(path: String, edge: Option<u32>, cache: State<'_, Arc<ThumbCache>>) -> Result<Response, String> {
+async fn library_thumb(
+    path: String,
+    edge: Option<u32>,
+    cache: State<'_, Arc<ThumbCache>>,
+    app: tauri::AppHandle,
+) -> Result<Response, String> {
     let cache = Arc::clone(&cache);
     let edge = edge.unwrap_or(library::THUMB_EDGE).clamp(64, 1024);
     blocking(move || {
-        let t = cache.get(&PathBuf::from(path), edge).map_err(|e| e.to_string())?;
+        let (t, stale) = cache.get_full(&PathBuf::from(&path), edge).map_err(|e| e.to_string())?;
+        if stale {
+            render_edited_thumb_later(Arc::clone(&cache), path, edge, app);
+        }
         let json = serde_json::to_vec(&t.info).map_err(|e| e.to_string())?;
         let mut out = Vec::with_capacity(4 + json.len() + t.jpeg.len());
         out.extend_from_slice(&(json.len() as u32).to_le_bytes());
         out.extend_from_slice(&json);
         out.extend_from_slice(&t.jpeg);
         Ok(Response::new(out))
+    })
+    .await
+}
+
+/// Ảnh có chỉnh màu mà chưa có thumbnail áp chỉnh sửa (vd. vừa áp preset hàng loạt): dựng ở nền
+/// (mỗi lần một ảnh, xem ThumbCache::render_edited) rồi báo giao diện "thumb-updated".
+fn render_edited_thumb_later(cache: Arc<ThumbCache>, path: String, edge: u32, app: tauri::AppHandle) {
+    use std::collections::HashSet;
+    // Đang dựng hoặc đã lỗi trong phiên này: không thử lại.
+    static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    {
+        let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        if !g.get_or_insert_with(HashSet::new).insert(path.clone()) {
+            return;
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        match cache.render_edited(&PathBuf::from(&path), edge) {
+            Ok(()) => {
+                let _ = app.emit("thumb-updated", &path);
+                // Lần chỉnh sau (tham số khác) lại cần dựng: cho phép thử lại.
+                SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).remove(&path);
+            }
+            Err(e) => log::warn!("không dựng được thumbnail đã chỉnh cho {path}: {e}"),
+        }
+    });
+}
+
+/// Lưu thumbnail áp chỉnh sửa của ảnh đang mở từ ảnh xem trước (gần như miễn phí: ảnh nền đã có
+/// sẵn), và cập nhật catalog. Gọi khi rời ảnh (sang Thư viện, mở ảnh khác).
+#[tauri::command]
+async fn library_store_edited_thumb(
+    params: EditParams,
+    engine: State<'_, SharedEngine>,
+    cache: State<'_, Arc<ThumbCache>>,
+    cat: State<'_, SharedCatalog>,
+) -> Result<(), String> {
+    let (engine, cache, cat) = (Arc::clone(&engine), Arc::clone(&cache), Arc::clone(&cat));
+    blocking(move || {
+        let (path, frame) = {
+            let mut e = lock(&engine)?;
+            let Some(path) = e.current_path().map(|p| p.to_path_buf()) else { return Ok(()) };
+            (path, e.render_preview(&params).map_err(|e| e.to_string())?)
+        };
+        cache
+            .store_edited(&path, library::THUMB_EDGE, &params, frame.width, frame.height, frame.rgba())
+            .map_err(|e| e.to_string())?;
+        if let Ok(mut c) = cat.lock() {
+            let _ = c.refresh(&[path]);
+        }
+        Ok(())
     })
     .await
 }
@@ -342,6 +402,8 @@ async fn library_set_meta(
     paths: Vec<String>,
     rating: Option<u8>,
     label: Option<String>,
+    flag: Option<String>,
+    cat: State<'_, SharedCatalog>,
 ) -> Result<Vec<(String, String)>, String> {
     let label = match label.as_deref() {
         None => None,
@@ -351,11 +413,84 @@ async fn library_set_meta(
                 .map_err(|_| format!("nhãn màu không hợp lệ: {l}"))?,
         )),
     };
+    let flag = match flag.as_deref() {
+        None => None,
+        Some("") => Some(None),
+        Some(f) => Some(Some(
+            serde_json::from_value::<Flag>(serde_json::Value::String(f.to_string()))
+                .map_err(|_| format!("cờ không hợp lệ: {f}"))?,
+        )),
+    };
+    let cat = Arc::clone(&cat);
     blocking(move || {
         let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-        Ok(library::set_library_meta(&paths, rating, label))
+        let failed = library::set_library_meta(&paths, library::MetaChange { rating, label, flag });
+        if let Ok(mut c) = cat.lock() {
+            let _ = c.refresh(&paths);
+        }
+        Ok(failed)
     })
     .await
+}
+
+// ---------- Catalog ----------
+
+type SharedCatalog = Arc<Mutex<Catalog>>;
+
+#[tauri::command]
+async fn catalog_roots(cat: State<'_, SharedCatalog>) -> Result<Vec<RootInfo>, String> {
+    let cat = Arc::clone(&cat);
+    blocking(move || lock_cat(&cat)?.roots().map_err(|e| e.to_string())).await
+}
+
+fn lock_cat(cat: &SharedCatalog) -> Result<std::sync::MutexGuard<'_, Catalog>, String> {
+    cat.lock().map_err(|_| "catalog bị khoá do lỗi trước đó".to_string())
+}
+
+/// Thêm thư mục (cả thư mục con) vào catalog rồi lập chỉ mục. Trả về gốc thật sự dùng.
+#[tauri::command]
+async fn catalog_add(path: String, cat: State<'_, SharedCatalog>) -> Result<(String, SyncStats), String> {
+    let cat = Arc::clone(&cat);
+    blocking(move || {
+        let root = lock_cat(&cat)?.add_root(&PathBuf::from(path)).map_err(|e| e.to_string())?;
+        let stats = catalog::sync(&cat, &root).map_err(|e| e.to_string())?;
+        Ok((root, stats))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn catalog_remove(root: String, cat: State<'_, SharedCatalog>) -> Result<(), String> {
+    let cat = Arc::clone(&cat);
+    blocking(move || lock_cat(&cat)?.remove_root(&root).map_err(|e| e.to_string())).await
+}
+
+/// Quét lại một gốc, hoặc tất cả nếu `root` trống.
+#[tauri::command]
+async fn catalog_sync(root: Option<String>, cat: State<'_, SharedCatalog>) -> Result<SyncStats, String> {
+    let cat = Arc::clone(&cat);
+    blocking(move || {
+        let roots = match root {
+            Some(r) => vec![r],
+            None => lock_cat(&cat)?.roots().map_err(|e| e.to_string())?.into_iter().map(|r| r.path).collect(),
+        };
+        let mut total = SyncStats::default();
+        for r in roots {
+            let s = catalog::sync(&cat, &r).map_err(|e| e.to_string())?;
+            total.total += s.total;
+            total.updated += s.updated;
+            total.removed += s.removed;
+            total.ms += s.ms;
+        }
+        Ok(total)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn catalog_photos(root: Option<String>, cat: State<'_, SharedCatalog>) -> Result<Vec<CatalogPhoto>, String> {
+    let cat = Arc::clone(&cat);
+    blocking(move || lock_cat(&cat)?.photos(root.as_deref()).map_err(|e| e.to_string())).await
 }
 
 /// Mặc định: log của Rawka ở mức info; log nội bộ của wgpu chỉ từ warn trở lên,
@@ -381,6 +516,20 @@ fn main() {
                 .map(|d| d.join("thumbs"))
                 .unwrap_or_else(|_| std::env::temp_dir().join("rawka-thumbs"));
             app.manage(Arc::new(ThumbCache::new(dir)));
+            // Catalog trong thư mục dữ liệu của ứng dụng; mở lỗi thì dùng catalog tạm trong bộ nhớ.
+            let db = app.path().app_data_dir().map(|d| d.join("catalog.sqlite"));
+            let cat = match db
+                .as_ref()
+                .map_err(|e| e.to_string())
+                .and_then(|p| Catalog::open(p).map_err(|e| e.to_string()))
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    log::error!("không mở được catalog: {e}; dùng catalog tạm");
+                    Catalog::open_in_memory().expect("SQLite trong bộ nhớ")
+                }
+            };
+            app.manage::<SharedCatalog>(Arc::new(Mutex::new(cat)));
             // Giao diện gọi set_profile_dirs lúc khởi động (kèm thư mục người dùng thêm); đặt
             // trước phần mặc định phòng khi ảnh được mở trước đó.
             rawka_engine::dcp::set_search_dirs(default_profile_dirs(app.handle()));
@@ -406,7 +555,13 @@ fn main() {
             library_home,
             library_scan,
             library_thumb,
-            library_set_meta
+            library_set_meta,
+            library_store_edited_thumb,
+            catalog_roots,
+            catalog_add,
+            catalog_remove,
+            catalog_sync,
+            catalog_photos
         ])
         .run(tauri::generate_context!())
         .expect("không khởi động được Rawka");

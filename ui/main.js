@@ -1288,12 +1288,18 @@ $('demosaic').onchange = async (e) => {
   setBusy(false);
 };
 
+// Lưu thumbnail áp chỉnh sửa của ảnh đang mở (từ ảnh xem trước) cho Thư viện.
+async function storeEditedThumb() {
+  if (!state.info) return;
+  await invoke('library_store_edited_thumb', { params: state.params }).catch((e) => console.warn('thumbnail đã chỉnh', e));
+}
+
 // ---------- Mở / xuất ----------
 async function openPath(path) {
   if (!path) return;
   if (window.Library) window.Library.setActive(false);
-  // Ghi nốt sidecar của ảnh trước khi chuyển ảnh.
-  if (state.info) await saveNow();
+  // Ghi nốt sidecar (và thumbnail đã chỉnh) của ảnh trước khi chuyển ảnh.
+  if (state.info) { await saveNow(); await storeEditedThumb(); }
   setBusy(true, 'Đang giải mã RAW…');
   try {
     const info = await invoke('open_raw', { path });

@@ -6,6 +6,7 @@
 //! - `library`: thư viện ảnh (quét thư mục, thumbnail, sao/nhãn màu)
 //! - `Engine`: phiên làm việc với một ảnh (mở, xem trước, xuất)
 
+pub mod catalog;
 pub mod dcp;
 pub mod denoise;
 pub mod export;
@@ -19,6 +20,7 @@ pub mod pipeline;
 pub mod presets;
 pub mod render;
 mod tiff;
+pub mod xmp;
 
 use denoise::NoiseSigma;
 use history::PackedHistory;

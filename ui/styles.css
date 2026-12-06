@@ -312,3 +312,18 @@ button.wide { width: 100%; }
 .exp-progress progress { width: 100%; margin-top: 12px; accent-color: var(--accent); }
 .exp-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 #lib-export { margin-top: 6px; }
+
+/* Cờ chọn/loại, catalog */
+.lib-cell .flag { color: var(--muted); }
+.lib-cell.is-pick .flag { color: #e8e8ec; }
+.lib-cell.is-reject .flag { color: #e0474c; }
+.lib-cell.is-reject img { opacity: .35; }
+.lib-flags { display: flex; gap: 6px; margin-top: 8px; }
+.chip-flag { flex: 1; padding: 3px 8px; font-size: 12px; }
+.chip-flag.on { background: #50505a; border-color: #8a8a94; color: #fff; }
+#lib-flag-reject.on { background: #5a2a2c; border-color: #e0474c; }
+.lib-folders li .x {
+  background: none; border: none; color: var(--muted); padding: 0 2px; margin-left: 4px; font-size: 11px; visibility: hidden;
+}
+.lib-folders li:hover .x { visibility: visible; }
+.lib-folders li .x:hover { color: var(--text); }
