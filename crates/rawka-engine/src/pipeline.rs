@@ -486,9 +486,22 @@ pub fn render_rgba8_cpu_local(
     c: &DevelopConstants,
     loc: Option<(&Locals, &PixelMap)>,
 ) -> Vec<u8> {
-    use rayon::prelude::*;
-    let to_srgb: [[f32; 3]; 3] = REC2020_TO_SRGB.map(|r| r.map(|v| v as f32));
     let mut out = vec![0u8; src.len() / 3 * 4];
+    render_rgba8_cpu_into(src, width, c, loc, &mut out);
+    out
+}
+
+/// Như `render_rgba8_cpu_local`, ghi vào `out` (`src.len() / 3 * 4` byte).
+pub fn render_rgba8_cpu_into(
+    src: &[f32],
+    width: usize,
+    c: &DevelopConstants,
+    loc: Option<(&Locals, &PixelMap)>,
+    out: &mut [u8],
+) {
+    use rayon::prelude::*;
+    assert_eq!(out.len(), src.len() / 3 * 4, "kích thước bộ đệm RGBA không khớp");
+    let to_srgb: [[f32; 3]; 3] = REC2020_TO_SRGB.map(|r| r.map(|v| v as f32));
     let loc = loc.filter(|(l, _)| !l.is_empty());
     out.par_chunks_mut(width * 4).zip(src.par_chunks(width * 3)).enumerate().for_each(|(j, (orow, srow))| {
         for (i, (o, s)) in orow.chunks_mut(4).zip(srow.chunks(3)).enumerate() {
@@ -511,7 +524,6 @@ pub fn render_rgba8_cpu_local(
             o[3] = 255;
         }
     });
-    out
 }
 
 #[cfg(test)]

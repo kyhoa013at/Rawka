@@ -121,7 +121,7 @@ fn main() {
         let f =
             engine.render_region(&p, ((ow - w) / 2) as f64, ((oh - h) / 2) as f64, w, h, 1.0).expect("vùng 100% lỗi");
         println!("vùng 100% {}x{} trong {} ms", f.width, f.height, t.elapsed().as_millis());
-        image::save_buffer(&path, &f.rgba, f.width, f.height, image::ColorType::Rgba8).expect("ghi PNG lỗi");
+        image::save_buffer(&path, f.rgba(), f.width, f.height, image::ColorType::Rgba8).expect("ghi PNG lỗi");
     }
     let t = std::time::Instant::now();
     engine.export_jpeg(&p, &PathBuf::from(&output), 92).expect("xuất lỗi");

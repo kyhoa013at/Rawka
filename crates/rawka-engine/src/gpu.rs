@@ -69,9 +69,10 @@ pub struct GpuDevelop {
     pipeline: wgpu::ComputePipeline,
     uniforms: wgpu::Buffer,
     lut: wgpu::Buffer,
-    /// Raster mặt nạ nối tiếp nhau; khoá = danh sách con trỏ raster đã tải.
+    /// Raster mặt nạ nối tiếp nhau.
     rasters: wgpu::Buffer,
-    raster_key: Vec<u64>,
+    /// (id raster, vị trí) của từng raster đang nằm trong `rasters`.
+    raster_layout: Vec<(u64, u32)>,
     loaded: Option<Loaded>,
     pub adapter_name: String,
 }
@@ -134,7 +135,7 @@ impl GpuDevelop {
             uniforms,
             lut,
             rasters,
-            raster_key: Vec::new(),
+            raster_layout: Vec::new(),
             loaded: None,
             adapter_name: format!("{} ({:?})", info.name, info.backend),
         })
@@ -222,23 +223,27 @@ impl GpuDevelop {
         })
     }
 
-    /// Tải raster mặt nạ lên GPU nếu khác lần trước; trả vị trí bắt đầu của từng raster.
+    /// Tải lên GPU các raster mặt nạ khác lần trước; trả vị trí bắt đầu của từng raster.
+    ///
+    /// Khi đang vẽ cọ, mỗi khung chỉ raster của mặt nạ đang vẽ đổi (các raster khác lấy từ
+    /// cache, cùng id), nên chỉ tải lại raster đó thay vì toàn bộ (~2,8 MB mỗi raster).
     fn upload_rasters(&mut self, loc: &Locals) -> Result<Vec<u32>, String> {
-        let key: Vec<u64> = loc.rasters.iter().map(|r| r.id).collect();
         let mut offsets = Vec::with_capacity(loc.rasters.len());
         let mut total = 0usize;
         for r in &loc.rasters {
             offsets.push(total as u32);
             total += r.data.len();
         }
-        if key == self.raster_key {
+        let layout: Vec<(u64, u32)> = loc.rasters.iter().map(|r| r.id).zip(offsets.iter().copied()).collect();
+        if layout == self.raster_layout {
             return Ok(offsets);
         }
         let bytes = (total.max(4) * 4) as u64;
         if bytes > self.device.limits().max_storage_buffer_binding_size {
             return Err("raster mặt nạ quá lớn cho GPU".into());
         }
-        if self.rasters.size() < bytes {
+        let realloc = self.rasters.size() < bytes;
+        if realloc {
             self.rasters = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("mask-rasters"),
                 size: bytes.next_power_of_two(),
@@ -250,10 +255,12 @@ impl GpuDevelop {
                 self.loaded.as_mut().unwrap().bind_group = bg;
             }
         }
-        for (r, off) in loc.rasters.iter().zip(&offsets) {
-            self.queue.write_buffer(&self.rasters, *off as u64 * 4, bytemuck::cast_slice(&r.data));
+        for (k, (r, off)) in loc.rasters.iter().zip(&offsets).enumerate() {
+            if realloc || self.raster_layout.get(k) != Some(&(r.id, *off)) {
+                self.queue.write_buffer(&self.rasters, *off as u64 * 4, bytemuck::cast_slice(&r.data));
+            }
         }
-        self.raster_key = key;
+        self.raster_layout = layout;
         Ok(offsets)
     }
 
@@ -264,6 +271,18 @@ impl GpuDevelop {
 
     /// Như `render`, có mặt nạ cục bộ; `map` ánh xạ điểm ảnh đã tải -> điểm ảnh nguồn.
     pub fn render_local(&mut self, c: &DevelopConstants, loc: Option<(&Locals, &PixelMap)>) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        self.render_local_into(c, loc, &mut out)?;
+        Ok(out)
+    }
+
+    /// Như `render_local`, nối RGBA8 vào cuối `out` (cho phép chừa sẵn phần đầu gói IPC).
+    pub fn render_local_into(
+        &mut self,
+        c: &DevelopConstants,
+        loc: Option<(&Locals, &PixelMap)>,
+        out: &mut Vec<u8>,
+    ) -> Result<(), String> {
         let offsets = match loc {
             Some((l, _)) if !l.is_empty() => self.upload_rasters(l)?,
             _ => Vec::new(),
@@ -342,11 +361,11 @@ impl GpuDevelop {
         });
         self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
         rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-        let out = {
+        {
             let view = l.readback.get_mapped_range(..).map_err(|e| e.to_string())?;
-            view.to_vec()
-        };
+            out.extend_from_slice(&view);
+        }
         l.readback.unmap();
-        Ok(out)
+        Ok(())
     }
 }

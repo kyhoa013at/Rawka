@@ -220,12 +220,17 @@ impl ThumbCache {
 
     /// Thumbnail của ảnh gốc (đã xoay theo hướng máy), chưa áp hình học trong sidecar.
     pub fn base(&self, raw: &Path, edge: u32) -> Result<Thumbnail> {
+        self.base_keyed(raw, edge).map(|(t, _)| t)
+    }
+
+    /// Như `base`, trả kèm khoá bộ đệm của ảnh gốc.
+    fn base_keyed(&self, raw: &Path, edge: u32) -> Result<(Thumbnail, String)> {
         let md = std::fs::metadata(raw)?;
         let key = Self::key(raw, &md, edge);
         let (jpg, json) = (self.dir.join(format!("{key}.jpg")), self.dir.join(format!("{key}.json")));
         if let (Ok(jpeg), Ok(text)) = (std::fs::read(&jpg), std::fs::read_to_string(&json)) {
             if let Ok(info) = serde_json::from_str(&text) {
-                return Ok(Thumbnail { info, jpeg });
+                return Ok((Thumbnail { info, jpeg }, key));
             }
         }
         let t = make_thumbnail(raw, edge)?;
@@ -238,20 +243,31 @@ impl ThumbCache {
                 }
             }
         }
-        Ok(t)
+        Ok((t, key))
     }
 
     /// Thumbnail để hiển thị: áp xoay 90°, lật và cắt trong sidecar (nếu có).
+    ///
+    /// Bản đã áp hình học cũng được lưu đệm (`<khoá>-g<băm hình học>.jpg`), để cuộn lưới thư
+    /// viện không phải giải mã rồi mã hoá lại JPEG mỗi lần.
     pub fn get(&self, raw: &Path, edge: u32) -> Result<Thumbnail> {
-        let t = self.base(raw, edge)?;
+        let (t, key) = self.base_keyed(raw, edge)?;
         let geometry = params::load_summary(raw).map(|(_, p)| p.geometry).unwrap_or_default();
-        let g = Geometry { angle: 0.0, ..geometry };
+        // Thumbnail bỏ qua góc thẳng ảnh (xem apply_geometry).
+        let g = Geometry { angle: 0.0, ..geometry }.sanitized();
         if g.is_identity() {
             return Ok(t);
         }
+        let gkey = fnv1a(&[serde_json::to_string(&g).unwrap_or_default().as_bytes()]);
+        let path = self.dir.join(format!("{key}-g{gkey:016x}.jpg"));
+        if let Ok(jpeg) = std::fs::read(&path) {
+            return Ok(Thumbnail { info: t.info, jpeg });
+        }
         let img = image::load_from_memory_with_format(&t.jpeg, image::ImageFormat::Jpeg)?.to_rgb8();
-        let img = apply_geometry(img, &geometry);
-        Ok(Thumbnail { info: t.info, jpeg: encode_jpeg(&img)? })
+        let jpeg = encode_jpeg(&apply_geometry(img, &g))?;
+        // Ảnh gốc đã được ghi vào bộ đệm ở base_keyed nên thư mục đã có; lỗi ghi thì bỏ qua.
+        let _ = write_atomic(&path, &jpeg);
+        Ok(Thumbnail { info: t.info, jpeg })
     }
 }
 
