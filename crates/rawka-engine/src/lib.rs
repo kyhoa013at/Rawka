@@ -273,7 +273,11 @@ impl Engine {
 
     /// Mở file RAW: giải mã toàn bộ (theo thuật toán demosaic trong sidecar), tạo ảnh xem
     /// trước, tra hồ sơ ống kính.
+    ///
+    /// Ảnh đang mở được giải phóng **trước** khi giải mã (ảnh 45 MP dạng float ~540 MB; giữ cả
+    /// hai thì đỉnh bộ nhớ gấp đôi). Vì vậy nếu giải mã lỗi, engine không còn ảnh nào.
     pub fn open(&mut self, path: &Path) -> Result<OpenInfo> {
+        self.close();
         let t0 = std::time::Instant::now();
         let sidecar = params::load_sidecar_full(path);
         let params = sidecar.as_ref().map(|s| s.params.clone()).unwrap_or_default();
@@ -347,16 +351,39 @@ impl Engine {
         }
     }
 
+    /// Đóng ảnh đang mở, giải phóng ảnh gốc, ảnh xem trước và các cache.
+    pub fn close(&mut self) {
+        self.session = None;
+        self.gpu_key = None;
+    }
+
     /// Giải mã lại nếu thuật toán demosaic thay đổi.
+    ///
+    /// Ảnh cũ được giải phóng trước khi giải mã lại (như `open`). Nếu giải mã lỗi thì thử khôi
+    /// phục bằng thuật toán cũ; vẫn lỗi thì engine không còn ảnh nào.
     fn ensure_demosaic(&mut self, m: DemosaicMethod) -> Result<()> {
         let s = self.session.as_ref().ok_or(EngineError::NoImage)?;
         if s.demosaic == m {
             return Ok(());
         }
-        let (full, meta) = decode(&s.path, m)?;
         let s = self.session.take().ok_or(EngineError::NoImage)?;
-        self.session = Some(Self::make_session(s.path, full, meta, m, s.lens_status, s.lens_profile));
         self.gpu_key = None;
+        let (path, old, lens_status, lens_profile) = (s.path, s.demosaic, s.lens_status, s.lens_profile);
+        // Ảnh làm việc cũ có thể còn được giữ bởi một lần xuất file đang chạy (Arc); khi đó
+        // bộ nhớ được trả lại lúc xuất xong.
+        drop((s.full, s.preview, s.preview_cache, s.detail_cache, s.mask_cache, s.sky_cache));
+        let (decoded, used) = match decode(&path, m) {
+            Ok(d) => (d, m),
+            Err(e) => {
+                log::warn!("giải mã lại bằng {m:?} lỗi: {e}; khôi phục {old:?}");
+                (decode(&path, old)?, old)
+            }
+        };
+        let (full, meta) = decoded;
+        self.session = Some(Self::make_session(path, full, meta, used, lens_status, lens_profile));
+        if used != m {
+            return Err(EngineError::Invalid(format!("không giải mã được bằng thuật toán {m:?}")));
+        }
         Ok(())
     }
 

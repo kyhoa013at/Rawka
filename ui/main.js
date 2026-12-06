@@ -1226,7 +1226,7 @@ async function openPath(path) {
   setBusy(true, 'Đang giải mã RAW…');
   try {
     const info = await invoke('open_raw', { path });
-    if (state.cropMode) { state.cropMode = false; cropBox.classList.add('hidden'); $('btn-crop').classList.remove('active'); $('btn-crop-done').classList.add('hidden'); }
+    exitCropUi();
     state.info = info;
     state.params = { ...DEFAULTS, ...info.params };
     const history = unpackHistory(info.history);
@@ -1252,10 +1252,40 @@ async function openPath(path) {
     $('btn-preset-save').disabled = false;
     await render();
   } catch (e) {
+    // Engine giải phóng ảnh cũ trước khi giải mã ảnh mới: mở lỗi thì không còn ảnh nào.
+    showEmpty();
     showError('Không mở được ảnh', e);
   } finally {
     setBusy(false);
   }
+}
+
+function exitCropUi() {
+  if (!state.cropMode) return;
+  state.cropMode = false;
+  cropBox.classList.add('hidden');
+  $('btn-crop').classList.remove('active');
+  $('btn-crop-done').classList.add('hidden');
+}
+
+// Về màn hình trống (chưa mở ảnh).
+function showEmpty() {
+  exitCropUi();
+  state.info = null;
+  state.params = { ...clone(DEFAULTS), demosaic: state.params.demosaic };
+  state.history = [];
+  state.histIndex = 0;
+  hideDetail();
+  canvas.width = 0;
+  canvas.style.display = 'none';
+  view.outW = 0;
+  $('empty').classList.remove('hidden');
+  $('btn-export').disabled = true;
+  $('btn-preset-save').disabled = true;
+  $('meta').innerHTML = '<dt>Chưa mở ảnh</dt><dd></dd>';
+  syncControls();
+  renderHistory();
+  renderFilm();
 }
 
 async function pickAndOpen() {
