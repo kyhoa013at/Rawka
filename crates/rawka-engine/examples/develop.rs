@@ -7,7 +7,7 @@
 //!       [--tiff] [--space srgb|display_p3|adobe_rgb|pro_photo] [--long-edge 2048] [--quality 92]
 //!       [--kelvin 5500] [--vibrance N] [--saturation N] [--hue-preserve 0..100] [--sharpen 0..150]
 //!       [--sharpen-radius 0.5..3] [--sharpen-masking 0..100] [--out-sharpen low|standard|high]
-//!       [--no-metadata]
+//!       [--no-metadata] [--learn MAU.jpg | --learn-camera]
 use rawka_engine::{
     params::{CropRect, DemosaicMethod, EditParams},
     Engine,
@@ -27,6 +27,7 @@ fn main() {
     let mut crop100: Option<String> = None;
     let mut opts = rawka_engine::export::ExportOptions::default();
     let mut kelvin: Option<f64> = None;
+    let mut learn: Option<Option<PathBuf>> = None;
     let rest: Vec<String> = args.collect();
     let mut i = 0;
     while i < rest.len() {
@@ -147,6 +148,11 @@ fn main() {
                 i += 1;
             }
             "--no-metadata" => opts.metadata = false,
+            "--learn" => {
+                learn = Some(rest.get(i + 1).map(PathBuf::from));
+                i += 1;
+            }
+            "--learn-camera" => learn = Some(None),
             "--cpu" => use_gpu = false,
             "--no-hl" => p.highlight_reconstruction = false,
             other => eprintln!("bỏ qua tham số lạ: {other}"),
@@ -171,6 +177,22 @@ fn main() {
             Some(a) => p.temperature = rawka_engine::pipeline::kelvin_to_temperature(a, k),
             None => eprintln!("không biết nhiệt độ lúc chụp: bỏ qua --kelvin"),
         }
+    }
+    if let Some(reference) = learn {
+        let t = std::time::Instant::now();
+        p = engine.learn_color(&p, reference.as_deref()).expect("học màu lỗi");
+        println!(
+            "học màu trong {} ms: nhiệt độ {} tint {} bão hoà {} | đường cong {:?} | R {:?} G {:?} B {:?} | HSL {:?}",
+            t.elapsed().as_millis(),
+            p.temperature,
+            p.tint,
+            p.saturation,
+            p.curve.rgb,
+            p.curve.red,
+            p.curve.green,
+            p.curve.blue,
+            p.hsl
+        );
     }
     let t = std::time::Instant::now();
     let frame = engine.render_preview(&p).expect("xem trước lỗi");

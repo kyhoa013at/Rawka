@@ -143,6 +143,22 @@ async fn render_region(
     .await
 }
 
+/// Học màu cho ảnh đang mở. `reference`: file ảnh mẫu (JPEG/PNG, hoặc RAW: đã chỉnh thì theo
+/// sidecar, chưa chỉnh thì JPEG nhúng); không có = JPEG nhúng của chính ảnh ("Màu như máy ảnh").
+#[tauri::command]
+async fn learn_color(
+    params: EditParams,
+    reference: Option<String>,
+    engine: State<'_, SharedEngine>,
+) -> Result<EditParams, String> {
+    let engine = Arc::clone(&engine);
+    blocking(move || {
+        let reference = reference.map(PathBuf::from);
+        lock(&engine)?.learn_color(&params, reference.as_deref()).map_err(|e| e.to_string())
+    })
+    .await
+}
+
 /// File RAW truyền qua dòng lệnh (`rawka ANH.NEF`, hoặc liên kết loại file của hệ điều hành).
 #[tauri::command]
 fn startup_file() -> Option<String> {
@@ -543,6 +559,7 @@ fn main() {
             open_raw,
             render_preview,
             render_region,
+            learn_color,
             lens_status,
             save_params,
             list_presets,

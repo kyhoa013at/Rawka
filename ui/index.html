@@ -121,6 +121,13 @@
         <div class="group-label">Màu sắc</div>
         <div class="slider" data-key="vibrance" data-min="-100" data-max="100" data-step="1" data-label="Vibrance" title="Tăng/giảm bão hoà, mạnh ở màu nhạt, nhẹ tay với tông da"></div>
         <div class="slider" data-key="saturation" data-min="-100" data-max="100" data-step="1" data-label="Bão hoà" title="Bão hoà đều mọi màu; -100 = đen trắng"></div>
+        <div class="group-label">Học màu</div>
+        <div class="learn-row">
+          <button id="learn-file" title="Chọn ảnh JPEG/PNG (hoặc file RAW đã chỉnh) có màu bạn thích">Từ ảnh…</button>
+          <button id="learn-camera" title="Màu giống ảnh JPEG máy ảnh chụp ra (dùng JPEG nhúng trong file RAW)">Như máy ảnh</button>
+        </div>
+        <div id="learn-amount" class="hidden"></div>
+        <div class="hint" id="learn-hint">Thay cân bằng trắng, đường cong, HSL và bão hoà bằng màu học được; các chỉnh khác giữ nguyên.</div>
       </section>
       <section class="card" id="mask-card">
         <h3>Mặt nạ <span class="hint-inline">O lớp phủ · Esc bỏ chọn</span></h3>

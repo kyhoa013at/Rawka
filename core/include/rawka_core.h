@@ -150,6 +150,14 @@ int rk_rec2020_to_srgb8(const float* src, uint8_t* dst, size_t pixel_count,
 /* Ghi hồ sơ ICC của không gian `space` vào buf. Trả về số byte cần (gọi với buf=NULL để hỏi
  * kích thước), 0 nếu `space` không hợp lệ. Ngày trong header cố định để file xuất ổn định. */
 size_t rk_output_icc(int32_t space, uint8_t* buf, size_t cap);
+/*
+ * Ảnh RGB 8-bit (ảnh mẫu JPEG/PNG) -> Rec.2020 tuyến tính (float, D65) bằng LittleCMS.
+ * `icc` là hồ sơ nhúng trong file (NULL/0 hoặc không phải hồ sơ RGB thì coi là sRGB).
+ * dst: pixel_count*3 float. Trả RK_OK; hồ sơ hỏng thì cũng dùng sRGB.
+ */
+int rk_rgb8_to_rec2020(const uint8_t* icc, size_t icc_len, const uint8_t* src, float* dst, size_t pixel_count,
+                       char* err, size_t err_len);
+
 /* = rk_output_icc(RK_SPACE_SRGB, ...) */
 size_t rk_srgb_icc(uint8_t* buf, size_t cap);
 

@@ -7,6 +7,7 @@
 //! - `Engine`: phiên làm việc với một ảnh (mở, xem trước, xuất)
 
 pub mod catalog;
+pub mod colormatch;
 pub mod dcp;
 pub mod denoise;
 pub mod exif;
@@ -303,6 +304,31 @@ fn decode(path: &Path, d: &DecodeSettings) -> Result<(LinearImage, Metadata)> {
         }
     }
     Ok((img, meta))
+}
+
+/// Ảnh mẫu từ một file RAW khác: đã chỉnh thì develop nhanh (nửa kích thước, chỉ phần màu toàn
+/// cục: bỏ ống kính, cắt, mặt nạ) theo sidecar của nó; chưa chỉnh thì dùng JPEG nhúng.
+fn raw_reference(path: &Path) -> Result<colormatch::Reference> {
+    let edited = params::load_sidecar(path).filter(|p| !p.is_unedited());
+    let Some(p) = edited else { return colormatch::Reference::embedded(path) };
+    let p = p.sanitized();
+    let path_str = path.to_str().ok_or_else(|| EngineError::Invalid("đường dẫn không phải UTF-8".into()))?;
+    let (img, meta) = rawka_sys::decode_file(
+        path_str,
+        DecodeOptions { half_size: true, reconstruct_highlights: p.highlight_reconstruction, ..Default::default() },
+    )?;
+    let mut small = downscale(&img, colormatch::LEARN_EDGE);
+    drop(img);
+    if !p.profile.is_empty() {
+        if let Some(t) = dcp::find(&meta.make, &meta.model, &p.profile)
+            .and_then(|d| dcp::ProfileTransform::new(&d, &meta.cam_to_rec2020, &meta.wb_as_shot))
+        {
+            t.apply(&mut small.data);
+        }
+    }
+    let c = DevelopConstants::from_sanitized(&EditParams { masks: Vec::new(), ..p });
+    let rgb = small.data.as_chunks::<3>().0.iter().flat_map(|v| c.apply(*v)).collect();
+    Ok(colormatch::Reference { width: small.width, height: small.height, rgb })
 }
 
 fn develop_cpu(lin: &LinearImage, consts: &DevelopConstants, loc: Option<(&Locals, &PixelMap)>) -> PreviewFrame {
@@ -621,6 +647,30 @@ impl Engine {
     }
 
     /// Hồ sơ DCP tìm được cho máy của ảnh đang mở.
+    /// Học màu từ ảnh mẫu (xem `colormatch`): trả về tham số mới cho ảnh đang mở.
+    ///
+    /// `reference`: file JPEG/PNG; file RAW khác (ảnh đã chỉnh: develop theo sidecar của nó, chưa
+    /// chỉnh: JPEG nhúng); `None` = JPEG máy ảnh nhúng trong chính ảnh đang mở ("Màu như máy ảnh").
+    pub fn learn_color(&mut self, params: &EditParams, reference: Option<&Path>) -> Result<EditParams> {
+        let p = params.sanitized();
+        self.ensure_decoded(&p)?;
+        let s = self.session.as_ref().ok_or(EngineError::NoImage)?;
+        let t0 = std::time::Instant::now();
+        let r = match reference {
+            None => colormatch::Reference::embedded(&s.path)?,
+            Some(path) if library::is_raw(path) => raw_reference(path)?,
+            Some(path) => colormatch::Reference::from_bytes(&std::fs::read(path)?)?,
+        };
+        let load_ms = t0.elapsed().as_millis();
+        let src = downscale(&s.preview, colormatch::LEARN_EDGE);
+        let (learned, paired) = colormatch::learn_with_info(&src, &p, &r);
+        log::info!(
+            "học màu: đọc ảnh mẫu {load_ms} ms, ước lượng {} ms (ghép từng điểm: {paired})",
+            t0.elapsed().as_millis() - load_ms
+        );
+        Ok(learned)
+    }
+
     pub fn profiles(&self) -> Vec<dcp::ProfileInfo> {
         self.session.as_ref().map(|s| dcp::profiles_for(&s.meta.make, &s.meta.model)).unwrap_or_default()
     }

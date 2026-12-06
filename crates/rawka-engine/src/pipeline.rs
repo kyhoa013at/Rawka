@@ -203,7 +203,7 @@ pub const SKIN_HUE_DEG: f32 = 55.0;
 pub const VIBRANCE_CHROMA: f32 = 0.2;
 
 /// Oklab (Björn Ottosson): sRGB tuyến tính -> LMS.
-const OKLAB_M1_SRGB: Mat3 = [
+pub const OKLAB_M1_SRGB: Mat3 = [
     [0.4122214708, 0.5363325363, 0.0514459929],
     [0.2119034982, 0.6806995451, 0.1073969566],
     [0.0883024619, 0.2817188376, 0.6299787005],

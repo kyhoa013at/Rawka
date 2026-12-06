@@ -172,6 +172,15 @@ pub mod ffi {
             err_len: usize,
         ) -> c_int;
         pub fn rk_output_icc(space: i32, buf: *mut u8, cap: usize) -> usize;
+        pub fn rk_rgb8_to_rec2020(
+            icc: *const u8,
+            icc_len: usize,
+            src: *const u8,
+            dst: *mut f32,
+            pixel_count: usize,
+            err: *mut c_char,
+            err_len: usize,
+        ) -> c_int;
         pub fn rk_read_thumbnail(
             path: *const c_char,
             min_edge: i32,
@@ -573,6 +582,20 @@ pub fn rec2020_to_output16_into(src: &[f32], dst: &mut [u16], space: OutputSpace
     to_output(src, dst.as_mut_ptr().cast(), dst.len(), space, 16)
 }
 
+/// Ảnh RGB 8-bit xen kẽ (ảnh mẫu JPEG/PNG) -> Rec.2020 tuyến tính, theo hồ sơ ICC nhúng
+/// (`None`, hồ sơ hỏng hoặc không phải RGB: coi là sRGB).
+pub fn rgb8_to_rec2020(icc: Option<&[u8]>, src: &[u8]) -> Result<Vec<f32>, CoreError> {
+    let n = src.len() / 3;
+    let mut dst = vec![0f32; n * 3];
+    let (ip, il) = icc.map_or((std::ptr::null(), 0), |b| (b.as_ptr(), b.len()));
+    let mut err = ErrBuf::new();
+    let rc = unsafe { ffi::rk_rgb8_to_rec2020(ip, il, src.as_ptr(), dst.as_mut_ptr(), n, err.ptr(), 512) };
+    if rc != ffi::RK_OK {
+        return Err(err.into_error(rc));
+    }
+    Ok(dst)
+}
+
 /// Thông tin đọc nhanh từ file RAW cho thư viện ảnh (không giải mã dữ liệu cảm biến).
 #[derive(Debug, Clone, Default)]
 pub struct ThumbInfo {
@@ -713,6 +736,23 @@ mod tests {
         assert_eq!(&out[3..6], &[0, 0, 0]);
         // 18% xám tuyến tính ~ 118 trong sRGB.
         assert!((out[6] as i32 - 118).abs() <= 2, "{:?}", &out[6..9]);
+    }
+
+    #[test]
+    fn rgb8_srgb_to_rec2020_roundtrip() {
+        // Không hồ sơ = sRGB: trắng -> 1, xám 118 ~ 18%, đỏ sRGB nằm trong Rec.2020 (dương hết).
+        let v = rgb8_to_rec2020(None, &[255, 255, 255, 118, 118, 118, 255, 0, 0]).unwrap();
+        for c in &v[0..3] {
+            assert!((c - 1.0).abs() < 0.01, "{v:?}");
+        }
+        assert!((v[4] - 0.18).abs() < 0.01, "{v:?}");
+        assert!(v[6] > v[7] && v[7] > 0.0 && v[8] > 0.0, "{v:?}");
+        // Hồ sơ sRGB nhúng cho cùng kết quả; hồ sơ rác bị bỏ qua.
+        let icc = srgb_icc();
+        let w = rgb8_to_rec2020(Some(&icc), &[118, 118, 118]).unwrap();
+        assert!((w[1] - v[4]).abs() < 0.003);
+        let junk = rgb8_to_rec2020(Some(&[7u8; 300]), &[118, 118, 118]).unwrap();
+        assert!((junk[1] - v[4]).abs() < 1e-6);
     }
 
     #[test]

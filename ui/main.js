@@ -1170,6 +1170,7 @@ function renderHistory() {
   });
   const cur = ol.children[state.histIndex];
   if (cur) cur.scrollIntoView({ block: 'nearest' });
+  if (typeof syncLearn === 'function') syncLearn();
 }
 
 // ---------- Preset ----------
@@ -1293,6 +1294,96 @@ $('preset-form').addEventListener('submit', async (e) => {
     showError('Không lưu được preset', err);
   }
 });
+
+// ---------- Học màu ----------
+// Engine trả về tham số học được (100%). Thanh "Lượng" trộn giữa tham số trước khi học và tham số
+// học được, sửa ngay bước lịch sử "Học màu" (chỉ khi bước đó vẫn là bước hiện tại, cuối cùng).
+const learn = { base: null, learned: null, name: '', amount: 100, entry: null };
+const LEARN_KEYS = ['temperature', 'tint', 'saturation', 'vibrance'];
+
+function blendLearned(a) {
+  const { base, learned } = learn;
+  const lerp = (x, y) => x + (y - x) * a;
+  const out = { ...base };
+  for (const k of LEARN_KEYS) out[k] = Math.round(lerp(base[k] ?? 0, learned[k] ?? 0));
+  out.hsl = {};
+  for (const t of Object.keys(HSL_TABS)) out.hsl[t] = learned.hsl[t].map((v, i) => Math.round(lerp(base.hsl[t][i], v)));
+  out.curve = {};
+  for (const ch of Object.keys(CURVE_NAMES)) {
+    const f = monotoneSpline(base.curve[ch] || identityCurve());
+    out.curve[ch] = (learned.curve[ch] || identityCurve()).map(([x, y]) => [x, Math.round(lerp(f(x), y) * 1000) / 1000]);
+  }
+  return out;
+}
+
+const learnLabel = () => (learn.name ? `Học màu: ${learn.name}` : 'Màu như máy ảnh') + (learn.amount < 100 ? ` (${learn.amount}%)` : '');
+const learnActive = () => learn.entry && state.history[state.histIndex] === learn.entry && state.histIndex === state.history.length - 1;
+
+function syncLearn() {
+  $('learn-amount').classList.toggle('hidden', !learnActive());
+  $('learn-camera').disabled = $('learn-file').disabled = !state.info;
+}
+
+async function learnColor(reference) {
+  if (!state.info) return;
+  setBusy(true, 'Đang học màu…');
+  try {
+    const learned = await invoke('learn_color', { params: state.params, reference });
+    learn.base = snapshot(state.params);
+    learn.learned = learned;
+    learn.name = reference ? reference.split(/[\\/]/).pop() : '';
+    learn.amount = 100;
+    learnAmount.set(100);
+    state.params = blendLearned(1);
+    syncControls();
+    requestRender();
+    commit(learnLabel());
+    learn.entry = state.history[state.histIndex];
+    syncLearn();
+  } catch (e) {
+    showError('Không học được màu', e);
+  } finally {
+    setBusy(false);
+  }
+}
+
+const learnAmount = (() => {
+  const el = document.createElement('div');
+  el.className = 'slider';
+  el.innerHTML = '<div class="row"><span>Lượng</span><span class="value">100%</span></div><input type="range" min="0" max="100" step="1" value="100" />';
+  $('learn-amount').appendChild(el);
+  const input = el.querySelector('input'), value = el.querySelector('.value');
+  const set = (v) => { input.value = v; value.textContent = `${v}%`; };
+  input.addEventListener('input', () => {
+    if (!learnActive()) { syncLearn(); return; }
+    learn.amount = Number(input.value);
+    value.textContent = `${learn.amount}%`;
+    state.params = blendLearned(learn.amount / 100);
+    syncControls();
+    requestRender();
+  });
+  input.addEventListener('change', () => {
+    if (!learnActive()) return;
+    learn.entry = { label: learnLabel(), params: snapshot(state.params) };
+    state.history[state.histIndex] = learn.entry;
+    renderHistory();
+    scheduleSave();
+  });
+  return { set };
+})();
+
+$('learn-camera').onclick = () => learnColor(null);
+$('learn-file').onclick = async () => {
+  if (!T || !state.info) return;
+  const exts = ['jpg', 'jpeg', 'png', ...RAW_EXTS];
+  const path = await T.dialog.open({
+    multiple: false,
+    title: 'Chọn ảnh mẫu để học màu',
+    filters: [{ name: 'Ảnh (JPEG, PNG, RAW)', extensions: [...exts, ...exts.map((e) => e.toUpperCase())] }],
+  });
+  if (path && path !== state.info.path) learnColor(path);
+  else if (path) learnColor(null);
+};
 
 // ---------- Ống kính, chi tiết ----------
 function syncDetailControls() {
