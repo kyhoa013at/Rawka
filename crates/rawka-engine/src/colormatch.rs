@@ -106,6 +106,7 @@ impl Reference {
 
     /// Ảnh JPEG máy ảnh nhúng trong file RAW.
     pub fn embedded(raw: &Path) -> Result<Self> {
+        let raw = crate::vcopy::raw_file(raw);
         let path = raw.to_str().ok_or_else(|| EngineError::Invalid("đường dẫn không phải UTF-8".into()))?;
         let none = || EngineError::Invalid("file RAW này không có ảnh JPEG nhúng đủ lớn".into());
         let (_, preview) = rawka_sys::read_thumbnail(path, LEARN_EDGE)?;

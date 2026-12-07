@@ -75,7 +75,9 @@ window.Exporter = (() => {
     const opts = readForm();
     localStorage.setItem(OPTS_KEY, JSON.stringify(opts));
     if (mode.kind === 'single') {
-      const base = state.info.path.replace(/\.[^./\\]+$/, '');
+      // Bản sao ảo ANH#2.CR3 -> ANH_vc2 (như xuất hàng loạt).
+      let base = state.info.path.replace(/\.[^./\\]+$/, '');
+      if (state.info.original) base = base.replace(/#(\d+)$/, '_vc$1');
       const out = await T.dialog.save({ defaultPath: `${base}.${EXT[opts.format]}`, filters: [FILTER[opts.format]] });
       if (!out) return;
       dlg.close();

@@ -95,13 +95,13 @@ pub fn apply_to_file(raw_path: &Path, preset: &Preset) -> std::io::Result<()> {
 /// Ghép một phần tham số (preset, thiết lập sao chép từ ảnh khác) vào sidecar của file RAW,
 /// thêm bước lịch sử `label`. Bước "Mở ảnh" bị cắt phần redo như khi chỉnh trong giao diện.
 pub fn apply_partial_to_file(raw_path: &Path, label: &str, partial: &Map<String, Value>) -> std::io::Result<()> {
-    if !raw_path.is_file() {
+    if !crate::vcopy::raw_file(raw_path).is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "không thấy file"));
     }
     let sc = params::load_sidecar_full(raw_path);
-    let (base, mut history, idx, lib) = match sc {
-        Some(s) => (s.params, s.history, s.history_index, s.library),
-        None => (EditParams::default(), PackedHistory::default(), 0, Default::default()),
+    let (base, mut history, idx, lib, snaps) = match sc {
+        Some(s) => (s.params, s.history, s.history_index, s.library, s.snapshots),
+        None => (EditParams::default(), PackedHistory::default(), 0, Default::default(), Vec::new()),
     };
     if history.is_empty() {
         history.push("Mở ảnh", &base);
@@ -111,7 +111,7 @@ pub fn apply_partial_to_file(raw_path: &Path, label: &str, partial: &Map<String,
     let next = merge(&base, partial);
     history.push(label, &next);
     let idx = history.len() - 1;
-    params::write_sidecar(raw_path, &Sidecar::new(next, history, idx).with_library(lib))
+    params::write_sidecar(raw_path, &Sidecar::new(next, history, idx).with_library(lib).with_snapshots(snaps))
 }
 
 #[cfg(test)]

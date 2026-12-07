@@ -24,6 +24,7 @@ pub mod presets;
 pub mod render;
 pub mod sharpen;
 mod tiff;
+pub mod vcopy;
 pub mod xmp;
 
 use denoise::NoiseSigma;
@@ -102,6 +103,10 @@ pub struct OpenInfo {
     /// Lịch sử chỉnh sửa đọc từ sidecar (rỗng nếu chưa có), dạng nén.
     pub history: PackedHistory,
     pub history_index: usize,
+    /// Snapshot đã lưu trong sidecar.
+    pub snapshots: Vec<params::Snapshot>,
+    /// Bản sao ảo: đường dẫn file RAW gốc; ảnh thường: `None`.
+    pub original: Option<String>,
 }
 
 /// Ảnh RGBA8 sRGB (xem trước / vùng 100%).
@@ -289,6 +294,8 @@ fn base_key(p: &EditParams) -> String {
 }
 
 fn decode(path: &Path, d: &DecodeSettings) -> Result<(LinearImage, Metadata)> {
+    // Bản sao ảo: dữ liệu ảnh nằm ở file RAW gốc.
+    let path = &*vcopy::raw_file(path);
     let path_str = path.to_str().ok_or_else(|| std::io::Error::other("đường dẫn không phải UTF-8"))?;
     let opts = DecodeOptions { half_size: false, demosaic: d.demosaic.to_core(), reconstruct_highlights: d.highlights };
     let (mut img, meta) = rawka_sys::decode_file(path_str, opts)?;
@@ -313,7 +320,8 @@ fn raw_reference(path: &Path) -> Result<colormatch::Reference> {
     let edited = params::load_sidecar(path).filter(|p| !p.is_unedited());
     let Some(p) = edited else { return colormatch::Reference::embedded(path) };
     let p = p.sanitized();
-    let path_str = path.to_str().ok_or_else(|| EngineError::Invalid("đường dẫn không phải UTF-8".into()))?;
+    let file = vcopy::raw_file(path);
+    let path_str = file.to_str().ok_or_else(|| EngineError::Invalid("đường dẫn không phải UTF-8".into()))?;
     let (img, meta) = rawka_sys::decode_file(
         path_str,
         DecodeOptions { half_size: true, reconstruct_highlights: p.highlight_reconstruction, ..Default::default() },
@@ -381,7 +389,8 @@ impl Engine {
         let t0 = std::time::Instant::now();
         let sidecar = params::load_sidecar_full(path);
         let params = sidecar.as_ref().map(|s| s.params.clone()).unwrap_or_default();
-        let (history, history_index) = sidecar.map(|s| (s.history, s.history_index)).unwrap_or_default();
+        let (history, history_index, snapshots) =
+            sidecar.map(|s| (s.history, s.history_index, s.snapshots)).unwrap_or_default();
         let settings = DecodeSettings::of(&params.sanitized());
         let (full, meta) = decode(path, &settings)?;
         let decode_ms = t0.elapsed().as_millis();
@@ -416,6 +425,8 @@ impl Engine {
             as_shot_kelvin: pipeline::as_shot_kelvin(meta.wb_as_shot, meta.xyz_to_cam).map(|k| k.round()),
             history,
             history_index,
+            snapshots,
+            original: vcopy::parse(path).map(|(m, _)| m.to_string_lossy().into_owned()),
         };
         self.session = Some(Self::make_session(path.to_path_buf(), full, meta, settings, lens_status, lens_profile));
         self.gpu_key = None;
@@ -707,8 +718,10 @@ pub struct ExportSource {
 /// Thông tin chụp của ảnh `path` cho file xuất: từ metadata giải mã, ngày chụp đọc nhanh từ file,
 /// sao/nhãn đang hiển thị trong thư viện.
 fn photo_meta(path: &Path, meta: &Metadata) -> exif::PhotoMeta {
-    let datetime =
-        path.to_str().and_then(|p| rawka_sys::read_info(p).ok()).and_then(|i| rawka_sys::local_datetime(i.timestamp));
+    let datetime = vcopy::raw_file(path)
+        .to_str()
+        .and_then(|p| rawka_sys::read_info(p).ok())
+        .and_then(|i| rawka_sys::local_datetime(i.timestamp));
     exif::PhotoMeta {
         make: meta.make.clone(),
         model: meta.model.clone(),

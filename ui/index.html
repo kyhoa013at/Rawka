@@ -58,6 +58,21 @@
         <ul id="presets" class="presets"></ul>
         <div class="hint" id="preset-hint">Nhấp tên để áp cho ảnh đang mở; ⧉ để áp cho nhiều file RAW (ghi vào sidecar).</div>
       </section>
+      <section class="card">
+        <h3>Snapshot <button id="btn-snap-add" class="link" disabled title="Lưu trạng thái hiện tại thành snapshot">+ Tạo snapshot…</button></h3>
+        <form id="snap-form" class="preset-form hidden">
+          <input id="snap-name" type="text" placeholder="Tên snapshot" maxlength="80" />
+          <div class="row-buttons">
+            <button type="submit" class="primary">Lưu</button>
+            <button type="button" id="snap-cancel">Huỷ</button>
+          </div>
+        </form>
+        <ul id="snapshots" class="presets"></ul>
+        <div class="hint" id="snap-hint">Nhấp tên để quay về snapshot (thành một bước lịch sử); ↻ ghi đè bằng chỉnh sửa hiện tại.</div>
+        <div class="row-buttons">
+          <button id="btn-vcopy" disabled title="Thêm một bộ chỉnh sửa độc lập cho cùng file RAW, bắt đầu từ chỉnh sửa hiện tại (Ctrl+')">Tạo bản sao ảo</button>
+        </div>
+      </section>
       <section class="card grow">
         <h3>Lịch sử <span class="hint-inline">Ctrl+Z / Ctrl+Shift+Z</span></h3>
         <ol id="history" class="history"></ol>
@@ -327,6 +342,10 @@
           <button id="lib-sync" disabled title="Chép thiết lập của ảnh đang chọn chính (viền sáng) sang các ảnh đã chọn còn lại">Đồng bộ thiết lập…</button>
           <button id="lib-paste" disabled title="Dán thiết lập đã sao chép cho các ảnh đã chọn (Ctrl+Shift+V)">Dán thiết lập</button>
         </div>
+        <div class="lib-settings">
+          <button id="lib-vcopy" disabled title="Tạo bản sao ảo của ảnh đang chọn chính: một bộ chỉnh sửa độc lập cho cùng file RAW (Ctrl+')">Tạo bản sao ảo</button>
+          <button id="lib-vdel" disabled title="Xoá bản sao ảo đang chọn (chỉ xoá chỉnh sửa của nó, file RAW gốc giữ nguyên)">Xoá bản sao</button>
+        </div>
         <button id="lib-export" class="wide" disabled title="Xuất các ảnh đã chọn theo chỉnh sửa đã lưu (Ctrl+Shift+E)">Xuất ảnh đã chọn…</button>
         <label class="check" title="Ghi sao, nhãn màu (và cờ loại = -1 sao) ra file .xmp cạnh ảnh RAW để Lightroom, Bridge, darktable… đọc được. File .xmp có sẵn chỉ được sửa hai thuộc tính này."><input type="checkbox" id="lib-write-xmp" /> Ghi sao/nhãn ra file .xmp</label>
       </section>
@@ -339,7 +358,7 @@
         <div class="hint lib-keys">
           <b>0–5</b> chấm sao · <b>6–9</b> nhãn đỏ, vàng, lục, lam<br />
           <b>P</b> chọn · <b>X</b> loại · <b>U</b> bỏ cờ · <b>Ctrl+Shift+E</b> xuất ảnh đã chọn<br />
-          <b>Ctrl+Shift+C / V</b> sao chép / dán thiết lập<br />
+          <b>Ctrl+Shift+C / V</b> sao chép / dán thiết lập · <b>Ctrl+'</b> bản sao ảo<br />
           <b>Mũi tên</b> chọn ảnh · <b>Shift/Ctrl + nhấp</b> chọn nhiều · <b>Ctrl+A</b> chọn hết<br />
           <b>Enter</b> hoặc nhấp đúp: mở chỉnh sửa · <b>G</b> thư viện · <b>D</b> chỉnh sửa
         </div>
@@ -421,5 +440,6 @@
   <script src="library.js"></script>
   <script src="export.js"></script>
   <script src="settings.js"></script>
+  <script src="snapshots.js"></script>
 </body>
 </html>

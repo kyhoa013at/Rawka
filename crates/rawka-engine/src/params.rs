@@ -400,7 +400,23 @@ pub struct Sidecar {
     /// Sao, nhãn màu (v3).
     #[serde(default)]
     pub library: LibraryMeta,
+    /// Snapshot: các trạng thái có tên do người dùng lưu, độc lập với lịch sử.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snapshots: Vec<Snapshot>,
 }
+
+/// Một trạng thái chỉnh sửa có tên ("Snapshot" của Lightroom).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub name: String,
+    pub params: EditParams,
+    /// Thời điểm tạo, giây Unix.
+    #[serde(default)]
+    pub created: i64,
+}
+
+/// Số snapshot tối đa mỗi ảnh.
+pub const SNAPSHOTS_MAX: usize = 50;
 
 impl Sidecar {
     pub fn new(params: EditParams, mut history: PackedHistory, history_index: usize) -> Self {
@@ -414,6 +430,7 @@ impl Sidecar {
             history,
             history_index,
             library: LibraryMeta::default(),
+            snapshots: Vec::new(),
         }
     }
 
@@ -421,9 +438,15 @@ impl Sidecar {
         self.library = library;
         self
     }
+
+    pub fn with_snapshots(mut self, snapshots: Vec<Snapshot>) -> Self {
+        self.snapshots = snapshots;
+        self
+    }
 }
 
-/// Đường dẫn sidecar cho một file RAW: `IMG_0001.CR3` -> `IMG_0001.CR3.rawka.json`.
+/// Đường dẫn sidecar cho một ảnh: `IMG_0001.CR3` -> `IMG_0001.CR3.rawka.json`. Bản sao ảo
+/// `IMG_0001#2.CR3` (xem `vcopy`) có sidecar riêng `IMG_0001#2.CR3.rawka.json`.
 pub fn sidecar_path(raw_path: &Path) -> PathBuf {
     let mut s = raw_path.as_os_str().to_owned();
     s.push(".rawka.json");
@@ -436,6 +459,10 @@ pub fn load_sidecar_full(raw_path: &Path) -> Option<Sidecar> {
     let mut sc: Sidecar = serde_json::from_str(&text).ok()?;
     sc.params = sc.params.clone().sanitized();
     sc.library = sc.library.sanitized();
+    sc.snapshots.truncate(SNAPSHOTS_MAX);
+    for s in &mut sc.snapshots {
+        s.params = s.params.sanitized();
+    }
     Some(sc)
 }
 
@@ -455,9 +482,9 @@ pub fn write_sidecar(raw_path: &Path, sc: &Sidecar) -> std::io::Result<()> {
 
 /// Ghi tham số, giữ nguyên lịch sử và thông tin thư viện đã có trong sidecar.
 pub fn save_sidecar(raw_path: &Path, params: &EditParams) -> std::io::Result<()> {
-    let (history, idx, lib) =
-        load_sidecar_full(raw_path).map(|s| (s.history, s.history_index, s.library)).unwrap_or_default();
-    write_sidecar(raw_path, &Sidecar::new(params.clone(), history, idx).with_library(lib))
+    let (history, idx, lib, snaps) =
+        load_sidecar_full(raw_path).map(|s| (s.history, s.history_index, s.library, s.snapshots)).unwrap_or_default();
+    write_sidecar(raw_path, &Sidecar::new(params.clone(), history, idx).with_library(lib).with_snapshots(snaps))
 }
 
 /// Ghi tham số kèm lịch sử (giữ nguyên thông tin thư viện).
@@ -467,8 +494,47 @@ pub fn save_sidecar_with_history(
     history: PackedHistory,
     history_index: usize,
 ) -> std::io::Result<()> {
-    let lib = load_library_meta(raw_path);
-    write_sidecar(raw_path, &Sidecar::new(params.clone(), history, history_index).with_library(lib))
+    let (lib, snaps) = load_extras(raw_path);
+    write_sidecar(
+        raw_path,
+        &Sidecar::new(params.clone(), history, history_index).with_library(lib).with_snapshots(snaps),
+    )
+}
+
+/// Phần sidecar giữ nguyên khi ghi tham số + lịch sử.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SidecarExtras {
+    library: LibraryMeta,
+    snapshots: Vec<Snapshot>,
+}
+
+/// Sao/nhãn và snapshot đã lưu (bỏ qua lịch sử khi đọc).
+fn load_extras(raw_path: &Path) -> (LibraryMeta, Vec<Snapshot>) {
+    std::fs::read_to_string(sidecar_path(raw_path))
+        .ok()
+        .and_then(|t| serde_json::from_str::<SidecarExtras>(&t).ok())
+        .map(|e| (e.library.sanitized(), e.snapshots))
+        .unwrap_or_default()
+}
+
+/// Thay danh sách snapshot, giữ nguyên phần còn lại của sidecar (tạo sidecar nếu chưa có).
+pub fn save_snapshots(raw_path: &Path, mut snapshots: Vec<Snapshot>) -> std::io::Result<()> {
+    snapshots.truncate(SNAPSHOTS_MAX);
+    for s in &mut snapshots {
+        s.params = s.params.sanitized();
+        s.name = s.name.trim().chars().take(80).collect();
+    }
+    let sc = match load_sidecar_full(raw_path) {
+        Some(sc) => sc.with_snapshots(snapshots),
+        None => {
+            if sidecar_path(raw_path).exists() {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "sidecar không đọc được"));
+            }
+            Sidecar::new(EditParams::default(), PackedHistory::default(), 0).with_snapshots(snapshots)
+        }
+    };
+    write_sidecar(raw_path, &sc)
 }
 
 /// Phần sidecar mà thư viện cần: bỏ qua lịch sử (có thể dài) khi đọc.
@@ -512,6 +578,31 @@ pub fn save_library_meta(raw_path: &Path, library: LibraryMeta) -> std::io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshots_survive_other_writes() {
+        let dir = std::env::temp_dir().join(format!("rawka-snap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = dir.join("IMG_7.NEF");
+        let snap =
+            Snapshot {
+                name: "  Ấm  ".into(), params: EditParams { exposure: 2.0, ..Default::default() }, created: 1
+            };
+        save_snapshots(&raw, vec![snap]).unwrap();
+        let p = EditParams { contrast: 10.0, ..Default::default() };
+        save_sidecar_with_history(&raw, &p, PackedHistory::default(), 0).unwrap();
+        save_sidecar(&raw, &p).unwrap();
+        save_library_meta(&raw, LibraryMeta { rating: 3, ..Default::default() }).unwrap();
+        let sc = load_sidecar_full(&raw).unwrap();
+        assert_eq!(sc.snapshots.len(), 1);
+        assert_eq!(sc.snapshots[0].name, "Ấm");
+        assert_eq!(sc.snapshots[0].params.exposure, 2.0);
+        assert_eq!((sc.params.contrast, sc.library.rating), (10.0, 3));
+        // Không có snapshot thì không ghi khoá rỗng.
+        save_snapshots(&raw, Vec::new()).unwrap();
+        assert!(!std::fs::read_to_string(sidecar_path(&raw)).unwrap().contains("snapshots"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn sidecar_roundtrip() {

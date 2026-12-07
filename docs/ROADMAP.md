@@ -73,6 +73,10 @@
   trong danh sách cân bằng trắng (Ctrl+Shift+U) trung hoà vùng gần xám (hai lượt ngưỡng sắc độ,
   nghiêng về vùng sáng), chỉ sửa 75% độ lệch và tối đa ±70 mired / ±30 tint để giữ màu ánh sáng
   (nắng chiều, đèn vàng). Ước lượng trên toàn khung, chưa theo vùng cắt.
+- Snapshot (trạng thái có tên trong sidecar, áp thành bước lịch sử) và bản sao ảo (`vcopy`):
+  danh tính `ANH#n.EXT` mang đuôi RAW nên thư viện, catalog, preset, dán thiết lập, xuất, sao/nhãn
+  dùng chung đường đi với ảnh thường; chỉ chỗ đọc dữ liệu ảnh đổi về file gốc. Thumbnail gốc dùng
+  chung bộ đệm.
 
 ## Tiếp theo (gợi ý theo thứ tự)
 

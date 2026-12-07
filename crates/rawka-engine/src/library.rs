@@ -12,6 +12,7 @@ use image::{imageops, DynamicImage, RgbImage};
 use rawka_sys::{DecodeOptions, EmbeddedPreview};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -51,6 +52,8 @@ pub struct PhotoEntry {
     pub flag: Option<Flag>,
     /// Tham số trong sidecar khác mặc định.
     pub edited: bool,
+    /// Bản sao ảo (xem `vcopy`).
+    pub virtual_copy: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -62,7 +65,7 @@ pub struct FolderListing {
 }
 
 fn sort_key(name: &str) -> String {
-    name.to_lowercase()
+    crate::vcopy::sort_key(name)
 }
 
 fn mtime_secs(md: &std::fs::Metadata) -> i64 {
@@ -79,11 +82,13 @@ fn count_raws(dir: &Path) -> usize {
 pub fn scan_folder(dir: &Path) -> Result<FolderListing> {
     let mut folders = Vec::new();
     let mut files = Vec::new();
+    let mut names = HashSet::new();
     for entry in std::fs::read_dir(dir)?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
         }
+        names.insert(name.clone());
         let path = entry.path();
         // metadata() đi theo liên kết tượng trưng.
         let Ok(md) = std::fs::metadata(&path) else { continue };
@@ -91,6 +96,16 @@ pub fn scan_folder(dir: &Path) -> Result<FolderListing> {
             folders.push((name, path));
         } else if md.is_file() && is_raw(&path) {
             files.push((name, path, md));
+        }
+    }
+    // Bản sao ảo: kích thước, thời điểm sửa theo file RAW gốc.
+    let raw_names: HashSet<String> = files.iter().map(|(n, _, _)| n.clone()).collect();
+    let originals: HashMap<PathBuf, std::fs::Metadata> =
+        files.iter().map(|(_, p, md)| (p.clone(), md.clone())).collect();
+    for (id, master) in crate::vcopy::copies_in(dir, &names, &raw_names) {
+        if let Some(md) = originals.get(&master) {
+            let name = id.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            files.push((name, id, md.clone()));
         }
     }
     let mut folders: Vec<FolderEntry> = folders
@@ -120,6 +135,7 @@ pub fn scan_folder(dir: &Path) -> Result<FolderListing> {
                 label: lib.label,
                 flag: lib.flag,
                 edited,
+                virtual_copy: crate::vcopy::is_virtual(&path),
             }
         })
         .collect();
@@ -150,7 +166,7 @@ pub fn set_library_meta(paths: &[PathBuf], change: MetaChange) -> Vec<(String, S
         .par_iter()
         .filter_map(|p| {
             let res = (|| {
-                if !p.is_file() {
+                if !crate::vcopy::raw_file(p).is_file() {
                     return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "không thấy file"));
                 }
                 // Bắt đầu từ giá trị đang hiển thị (có thể lấy từ XMP), để đổi sao không làm mất
@@ -167,7 +183,8 @@ pub fn set_library_meta(paths: &[PathBuf], change: MetaChange) -> Vec<(String, S
                 }
                 lib.manual = true;
                 params::save_library_meta(p, lib)?;
-                if change.write_xmp {
+                // Bản sao ảo không có file .xmp riêng (phần mềm khác không biết tới nó).
+                if change.write_xmp && !crate::vcopy::is_virtual(p) {
                     crate::xmp::write_library_meta(p, &lib)
                         .map_err(|e| std::io::Error::new(e.kind(), format!("ghi XMP: {e}")))?;
                 }
@@ -245,6 +262,8 @@ impl ThumbCache {
 
     /// Như `base`, trả kèm khoá bộ đệm của ảnh gốc.
     fn base_keyed(&self, raw: &Path, edge: u32) -> Result<(Thumbnail, String)> {
+        // Bản sao ảo dùng chung thumbnail gốc với file RAW của nó.
+        let raw = &*crate::vcopy::raw_file(raw);
         let md = std::fs::metadata(raw)?;
         let key = Self::key(raw, &md, edge);
         let (jpg, json) = (self.dir.join(format!("{key}.jpg")), self.dir.join(format!("{key}.json")));
@@ -279,6 +298,7 @@ impl ThumbCache {
 
     /// Lưu thumbnail áp đủ chỉnh sửa (từ ảnh xem trước đã kết xuất, RGBA) cho tham số `p`.
     pub fn store_edited(&self, raw: &Path, edge: u32, p: &EditParams, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
+        let raw = &*crate::vcopy::raw_file(raw);
         let md = std::fs::metadata(raw)?;
         let key = Self::key(raw, &md, edge);
         let Some(path) = self.edited_path(&key, p) else { return Ok(()) };
@@ -407,6 +427,7 @@ pub fn apply_geometry(img: RgbImage, g: &Geometry) -> RgbImage {
 
 /// Tạo thumbnail từ ảnh nhúng; không có thì giải mã nửa kích thước.
 pub fn make_thumbnail(raw: &Path, edge: u32) -> Result<Thumbnail> {
+    let raw = &*crate::vcopy::raw_file(raw);
     let path = raw.to_str().ok_or_else(|| EngineError::Invalid("đường dẫn không phải UTF-8".into()))?;
     let (ti, preview) = rawka_sys::read_thumbnail(path, edge)?;
     let info = PhotoInfo {
@@ -532,6 +553,20 @@ mod tests {
         assert_eq!((l.photos[1].rating, l.photos[1].label), (4, Some(ColorLabel::Red)));
         // Chấm sao không biến ảnh thành "đã chỉnh".
         assert!(!l.photos[0].edited);
+
+        // Bản sao ảo: hiện sau ảnh gốc, sao/nhãn riêng, không ghi .xmp.
+        let vc = crate::vcopy::create(&b, &EditParams { exposure: -1.0, ..Default::default() }).unwrap();
+        let failed = set_library_meta(
+            std::slice::from_ref(&vc),
+            MetaChange { rating: Some(2), write_xmp: true, ..Default::default() },
+        );
+        assert!(failed.is_empty(), "{failed:?}");
+        assert!(!dir.join("b#2.xmp").exists() && !dir.join("b#2.ARW.xmp").exists());
+        let l = scan_folder(&dir).unwrap();
+        let names: Vec<_> = l.photos.iter().map(|p| p.file_name.as_str()).collect();
+        assert_eq!(names, ["A.arw", "b.ARW", "b#2.ARW"]);
+        assert_eq!((l.photos[2].rating, l.photos[2].edited, l.photos[2].size), (2, true, 1));
+        assert_eq!(l.photos[1].rating, 4);
         let sc = params::load_sidecar_full(&b).unwrap();
         assert_eq!(sc.params.exposure, 1.0);
         assert_eq!(sc.history.len(), 1);
