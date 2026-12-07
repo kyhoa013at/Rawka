@@ -234,7 +234,8 @@ fn xmp_rating_is_blank(lib: &LibraryMeta) -> bool {
 
 /// Thông tin thư viện thật sự dùng: của Rawka nếu người dùng đã đặt, ngược lại sao/nhãn có sẵn.
 pub fn effective(raw: &Path, own: LibraryMeta) -> LibraryMeta {
-    if own.manual || own != LibraryMeta::default() {
+    // Bản sao ảo: chỉ có sao/nhãn đặt trong Rawka.
+    if own.manual || own != LibraryMeta::default() || crate::vcopy::is_virtual(raw) {
         return own;
     }
     external_meta(raw).unwrap_or(own)

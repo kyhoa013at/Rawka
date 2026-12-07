@@ -13,7 +13,7 @@ use rawka_engine::{
     library::{self, FolderListing, ThumbCache},
     params::{self, ColorLabel, EditParams, Flag},
     presets::{self, Preset},
-    Engine, LensStatus, OpenInfo, PreviewFrame,
+    vcopy, Engine, LensStatus, OpenInfo, PreviewFrame,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -282,6 +282,54 @@ async fn apply_params_to_files(
 #[tauri::command]
 async fn read_params(path: String) -> Result<EditParams, String> {
     blocking(move || Ok(params::load_sidecar(&PathBuf::from(&path)).unwrap_or_default())).await
+}
+
+/// Tạo bản sao ảo của `path`. `params`: tham số cho bản sao (ảnh đang chỉnh: tham số hiện tại);
+/// không có thì lấy từ sidecar của `path`. Trả về danh tính của bản sao (`ANH#n.EXT`).
+#[tauri::command]
+async fn create_virtual_copy(
+    path: String,
+    params: Option<EditParams>,
+    catalog: State<'_, SharedCatalog>,
+) -> Result<String, String> {
+    let catalog = Arc::clone(&catalog);
+    blocking(move || {
+        let src = PathBuf::from(&path);
+        let p = params.unwrap_or_else(|| params::load_sidecar(&src).unwrap_or_default());
+        let id = vcopy::create(&src, &p).map_err(|e| e.to_string())?;
+        refresh_catalog_folder(&catalog, &id);
+        Ok(id.to_string_lossy().into_owned())
+    })
+    .await
+}
+
+/// Xoá bản sao ảo (chỉ sidecar của nó).
+#[tauri::command]
+async fn delete_virtual_copy(path: String, catalog: State<'_, SharedCatalog>) -> Result<(), String> {
+    let catalog = Arc::clone(&catalog);
+    blocking(move || {
+        let id = PathBuf::from(&path);
+        vcopy::delete(&id).map_err(|e| e.to_string())?;
+        refresh_catalog_folder(&catalog, &id);
+        Ok(())
+    })
+    .await
+}
+
+/// Catalog có chứa thư mục của `id` thì quét lại (thêm/bỏ bản sao ảo). Lỗi bỏ qua: catalog chỉ là
+/// chỉ mục, lần quét sau sẽ sửa.
+fn refresh_catalog_folder(catalog: &SharedCatalog, id: &std::path::Path) {
+    let Some(dir) = id.parent() else { return };
+    let roots = catalog.lock().ok().and_then(|c| c.roots().ok()).unwrap_or_default();
+    for r in roots.iter().filter(|r| dir.starts_with(&r.path)) {
+        let _ = catalog::sync(catalog, &r.path);
+    }
+}
+
+/// Lưu danh sách snapshot của ảnh `path` vào sidecar.
+#[tauri::command]
+async fn save_snapshots(path: String, snapshots: Vec<params::Snapshot>) -> Result<(), String> {
+    blocking(move || params::save_snapshots(&PathBuf::from(&path), snapshots).map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
@@ -611,6 +659,9 @@ fn main() {
             delete_preset,
             apply_preset_to_files,
             apply_params_to_files,
+            create_virtual_copy,
+            delete_virtual_copy,
+            save_snapshots,
             read_params,
             export_image,
             set_profile_dirs,

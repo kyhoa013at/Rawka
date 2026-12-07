@@ -337,7 +337,10 @@ window.Library = (() => {
       (f.edited === 'all' || (f.edited === 'edited') === p.edited) &&
       flagOk(p, f.flag) &&
       textOk(p, text));
-    const byName = (a, b) => a.file_name.localeCompare(b.file_name, undefined, { numeric: true, sensitivity: 'base' });
+    const byName = (a, b) => {
+      const [na, ca] = nameKey(a), [nb, cb] = nameKey(b);
+      return na.localeCompare(nb, undefined, { numeric: true, sensitivity: 'base' }) || ca - cb;
+    };
     if (lib.sort === 'date') v.sort((a, b) => captureTime(a) - captureTime(b) || byName(a, b));
     else if (lib.sort === 'rating') v.sort((a, b) => b.rating - a.rating || byName(a, b));
     else v.sort(byName);
@@ -379,6 +382,12 @@ window.Library = (() => {
     if (state.info) renderFilm();
   }
 
+  // Bản sao ảo `ANH#n.EXT` xếp ngay sau `ANH.EXT`.
+  function nameKey(p) {
+    const m = p.virtual_copy && p.file_name.match(/^(.*)#(\d+)(\.[^.]+)$/);
+    return m ? [m[1] + m[3], Number(m[2])] : [p.file_name, 0];
+  }
+
   function starsHtml(n) {
     return n ? '★'.repeat(n) : '';
   }
@@ -388,7 +397,7 @@ window.Library = (() => {
     d.className = 'lib-cell loading';
     d.dataset.path = p.path;
     d.innerHTML = '<div class="img"><img alt="" draggable="false" /></div>' +
-      '<div class="cap"><span class="label-dot"></span><span class="flag"></span><span class="name"></span><span class="stars"></span><span class="edited" title="Đã chỉnh sửa">✎</span></div>';
+      '<div class="cap"><span class="label-dot"></span><span class="flag"></span><span class="name"></span><span class="vcopy" title="Bản sao ảo">⧉</span><span class="stars"></span><span class="edited" title="Đã chỉnh sửa">✎</span></div>';
     d.querySelector('.name').textContent = p.file_name;
     d.title = p.folder ? `${p.file_name}\n${p.folder}` : p.file_name;
     lib.cells.set(p.path, d);
@@ -404,6 +413,7 @@ window.Library = (() => {
     d.classList.toggle('selected', lib.selected.has(p.path));
     d.classList.toggle('focus', lib.focus === p.path);
     d.classList.toggle('is-edited', p.edited);
+    d.classList.toggle('is-vcopy', !!p.virtual_copy);
     d.classList.toggle('is-pick', p.flag === 'pick');
     d.classList.toggle('is-reject', p.flag === 'reject');
     d.querySelector('.flag').textContent = p.flag === 'pick' ? '⚑' : p.flag === 'reject' ? '✕' : '';
@@ -478,9 +488,49 @@ window.Library = (() => {
   // ---------- Đồng bộ / dán thiết lập (ui/settings.js) ----------
   function refreshActions() {
     const n = targets().length;
+    const fp = lib.focus && byPath(lib.focus);
+    $('lib-vcopy').disabled = !fp;
+    $('lib-vdel').disabled = !(fp && fp.virtual_copy);
+    if ($('lib-vdel').dataset.confirm && $('lib-vdel').dataset.confirm !== lib.focus) resetDelete();
     $('lib-sync').disabled = !(lib.focus && lib.selected.size > 1 && lib.selected.has(lib.focus));
     $('lib-sync').textContent = lib.selected.size > 1 ? `Đồng bộ ${lib.selected.size - 1} ảnh…` : 'Đồng bộ thiết lập…';
     $('lib-paste').disabled = !n || !(window.Settings && Settings.hasClip());
+  }
+
+  function resetDelete() {
+    delete $('lib-vdel').dataset.confirm;
+    $('lib-vdel').textContent = 'Xoá bản sao';
+  }
+
+  async function createCopy() {
+    if (!lib.focus) return;
+    const id = await Snapshots.createCopy(lib.focus);
+    if (id) reload(id);
+  }
+
+  // Xoá bản sao ảo đang chọn: nhấp hai lần để xác nhận.
+  async function deleteCopy() {
+    const fp = lib.focus && byPath(lib.focus);
+    if (!fp || !fp.virtual_copy) return;
+    const b = $('lib-vdel');
+    if (b.dataset.confirm !== fp.path) { b.dataset.confirm = fp.path; b.textContent = 'Xoá? Nhấp lần nữa'; return; }
+    resetDelete();
+    // Đang mở trong trình chỉnh sửa: đóng trước, để lần ghi sidecar sau không tạo lại nó.
+    if (state.info && state.info.path === fp.path) {
+      clearTimeout(state.saveTimer);
+      showEmpty();
+    }
+    state.recent = state.recent.filter((x) => x !== fp.path);
+    try {
+      await invoke('delete_virtual_copy', { path: fp.path });
+      dropThumb(fp.path);
+      $('status-render').textContent = `Đã xoá bản sao ảo ${fp.file_name}`;
+    } catch (e) {
+      showError('Không xoá được bản sao ảo', e);
+    }
+    const i = lib.view.findIndex((p) => p.path === fp.path);
+    const next = lib.view[i + 1] || lib.view[i - 1];
+    reload(next ? next.path : null);
   }
 
   // Sidecar vừa đổi ngoài trình chỉnh sửa: bỏ thumbnail cũ, tải lại (engine dựng bản áp chỉnh
@@ -770,6 +820,7 @@ window.Library = (() => {
       return;
     }
     if ((e.ctrlKey || e.metaKey) && k === 'o') { e.preventDefault(); pickFolder(); return; }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "'") { e.preventDefault(); createCopy(); return; }
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && k === 'c') { e.preventDefault(); Settings.copyFrom(lib.focus); return; }
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && k === 'v') { e.preventDefault(); Settings.paste(targets()); return; }
     if (!plain && !e.shiftKey) return;
@@ -802,9 +853,11 @@ window.Library = (() => {
   $('lib-export').onclick = () => Exporter.openBatch(targets());
   $('lib-sync').onclick = () => Settings.sync(lib.focus, [...lib.selected]);
   $('lib-paste').onclick = () => Settings.paste(targets());
+  $('lib-vcopy').onclick = createCopy;
+  $('lib-vdel').onclick = deleteCopy;
 
   return {
     setActive, openFolder, renderFilmInto, handleDrop, isActive: () => lib.active, selection: targets,
-    refreshActions, refreshThumbs,
+    refreshActions, refreshThumbs, reload,
   };
 })();

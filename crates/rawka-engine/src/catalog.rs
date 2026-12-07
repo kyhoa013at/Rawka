@@ -118,7 +118,7 @@ fn read_row(path: &Path, size: u64, mt: i64) -> Row {
         None => (LibraryMeta::default(), false),
     };
     let meta = crate::xmp::effective(path, own);
-    let info = path.to_str().and_then(|s| rawka_sys::read_info(s).ok());
+    let info = crate::vcopy::raw_file(path).to_str().and_then(|s| rawka_sys::read_info(s).ok());
     Row {
         path: path.to_string_lossy().into_owned(),
         folder: path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -148,10 +148,13 @@ fn walk(root: &Path) -> Vec<(PathBuf, u64, i64)> {
             }
         }
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let (mut names, mut raws) = (HashSet::new(), HashMap::new());
         for e in rd.flatten() {
-            if e.file_name().to_string_lossy().starts_with('.') {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
                 continue;
             }
+            names.insert(name.clone());
             let p = e.path();
             let Ok(md) = std::fs::metadata(&p) else { continue };
             if md.is_dir() {
@@ -165,7 +168,16 @@ fn walk(root: &Path) -> Vec<(PathBuf, u64, i64)> {
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
+                raws.insert(name, (md.len(), mt));
                 out.push((p, md.len(), mt));
+            }
+        }
+        // Bản sao ảo: kích thước, mtime của file RAW gốc.
+        let raw_names: HashSet<String> = raws.keys().cloned().collect();
+        for (id, master) in crate::vcopy::copies_in(&dir, &names, &raw_names) {
+            let key = master.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            if let Some(&(size, mt)) = raws.get(&key) {
+                out.push((id, size, mt));
             }
         }
     }
@@ -320,8 +332,9 @@ impl Catalog {
         let rows: Vec<(String, Row)> = known
             .par_iter()
             .filter_map(|(p, root)| {
-                let md = std::fs::metadata(p).ok()?;
-                Some((root.clone(), read_row(p, md.len(), mtime(p))))
+                let file = crate::vcopy::raw_file(p);
+                let md = std::fs::metadata(&file).ok()?;
+                Some((root.clone(), read_row(p, md.len(), mtime(&file))))
             })
             .collect();
         let tx = self.conn.transaction()?;
@@ -350,6 +363,7 @@ impl Catalog {
                     label: label_from(r.get(5)?),
                     flag: flag_from(r.get(6)?),
                     edited: r.get(7)?,
+                    virtual_copy: false,
                 },
                 folder: r.get(8)?,
                 taken_at: r.get(9)?,
@@ -357,7 +371,11 @@ impl Catalog {
                 lens: r.get(12)?,
             })
         })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        let mut out: Vec<CatalogPhoto> = rows.collect::<std::result::Result<_, _>>()?;
+        for p in out.iter_mut().filter(|p| p.entry.file_name.contains('#')) {
+            p.entry.virtual_copy = crate::vcopy::is_virtual(Path::new(&p.entry.path));
+        }
+        Ok(out)
     }
 }
 

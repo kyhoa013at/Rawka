@@ -11,7 +11,7 @@ trong file sidecar `<tên ảnh>.rawka.json` đặt cạnh file RAW.
 > có cảnh báo cắt, hiệu chỉnh ống kính (Lensfun, bật/tắt từng phần), cắt/xoay/lật/thẳng ảnh,
 > giảm nhiễu độ sáng/màu, mặt nạ chỉnh cục bộ (cọ, gradient thẳng/tròn, chọn bầu trời tự động),
 > xem trước thời gian thực trên GPU, xem 100% từ ảnh gốc, lịch sử lưu trong
-> sidecar, preset áp cho nhiều ảnh, sao chép/dán/đồng bộ thiết lập, tự động tông và cân trắng, khôi phục vùng cháy, hồ sơ màu DCP, xuất JPEG / TIFF 16-bit
+> sidecar, preset áp cho nhiều ảnh, sao chép/dán/đồng bộ thiết lập, tự động tông và cân trắng, snapshot, bản sao ảo, khôi phục vùng cháy, hồ sơ màu DCP, xuất JPEG / TIFF 16-bit
 > (sRGB, Display P3, Adobe RGB, ProPhoto; thu nhỏ; hàng loạt), thư viện ảnh (duyệt thư mục, catalog
 > SQLite tìm trên nhiều thư mục, thumbnail áp chỉnh sửa, sao, nhãn màu, cờ chọn/loại, đọc sao từ XMP
 > và máy ảnh, lọc; phím G/D chuyển Thư viện/Chỉnh sửa). Xem [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -115,6 +115,11 @@ nghĩa là một điểm ảnh gốc trên một điểm màn hình thật (đã
   lại. "Như ảnh trước" (Ctrl+Alt+V) áp toàn bộ thiết lập (trừ mặt nạ) của ảnh vừa chỉnh. Trong Thư
   viện: dán cho các ảnh đã chọn, hoặc "Đồng bộ thiết lập" từ ảnh đang chọn chính sang các ảnh còn
   lại; ảnh chưa mở chỉ ghi sidecar, thumbnail tự dựng lại.
+- Snapshot (thẻ "Snapshot"): lưu trạng thái hiện tại có tên vào sidecar (`snapshots`), nhấp để
+  quay về (thành một bước lịch sử), ↻ ghi đè, × xoá.
+- Bản sao ảo (Ctrl+'): bộ chỉnh sửa độc lập cho cùng file RAW, hiện trong Thư viện là `ANH#2.CR3`
+  (huy hiệu ⧉, ngay sau ảnh gốc) với sidecar riêng `ANH#2.CR3.rawka.json`; sao/nhãn riêng (không
+  ghi `.xmp`), xuất ra `ANH_vc2.jpg`. Xoá bản sao chỉ xoá sidecar của nó.
 
 ## Cấu trúc thư mục
 

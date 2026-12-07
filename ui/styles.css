@@ -318,6 +318,8 @@ button.wide { width: 100%; }
 #lib-export { margin-top: 6px; }
 .lib-settings { display: flex; gap: 6px; margin-top: 6px; }
 .lib-settings button { flex: 1; }
+.lib-cell .vcopy { display: none; color: var(--accent); }
+.lib-cell.is-vcopy .vcopy { display: inline; }
 .copy-groups { display: grid; gap: 6px; margin-top: 12px; font-size: 12px; }
 
 /* Cờ chọn/loại, catalog */

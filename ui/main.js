@@ -1549,6 +1549,7 @@ async function openPath(path) {
     $('btn-export').disabled = false;
     $('btn-preset-save').disabled = false;
     $('btn-auto-tone').disabled = false;
+    if (window.Snapshots) window.Snapshots.load(info);
     if (window.Settings) window.Settings.renderHint();
     await render();
   } catch (e) {
@@ -1583,6 +1584,7 @@ function showEmpty() {
   $('btn-export').disabled = true;
   $('btn-preset-save').disabled = true;
   $('btn-auto-tone').disabled = true;
+  if (window.Snapshots) window.Snapshots.load(null);
   if (window.Settings) window.Settings.renderHint();
   $('meta').innerHTML = '<dt>Chưa mở ảnh</dt><dd></dd>';
   profiles = [];
@@ -1611,6 +1613,7 @@ function renderMeta(i) {
   const shutter = i.shutter_s > 0 ? (i.shutter_s >= 1 ? `${i.shutter_s.toFixed(1)} s` : `1/${Math.round(1 / i.shutter_s)} s`) : '–';
   const rows = [
     ['File', i.file_name],
+    ...(i.original ? [['Bản sao ảo của', i.original.split(/[\\/]/).pop()]] : []),
     ['Máy ảnh', `${i.make} ${i.model}`.trim() || '–'],
     ['Ống kính', i.lens || '–'],
     ['Thông số', `ISO ${Math.round(i.iso) || '–'} · ${shutter} · f/${i.aperture ? i.aperture.toFixed(1) : '–'} · ${i.focal_mm ? Math.round(i.focal_mm) + ' mm' : '–'}`],

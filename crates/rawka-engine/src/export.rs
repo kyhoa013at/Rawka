@@ -291,9 +291,15 @@ fn export_strips(
 }
 
 /// Đường dẫn chưa tồn tại trong `dir` (và chưa nằm trong `taken`) cho ảnh `raw`: `<tên>.<đuôi>`,
-/// trùng thì `<tên>-2.<đuôi>`...
+/// trùng thì `<tên>-2.<đuôi>`... Bản sao ảo `ANH#2.CR3` -> `ANH_vc2.<đuôi>` (dấu `#` trong tên
+/// file gây lỗi khi đưa lên web).
 fn free_output_path(dir: &Path, raw: &Path, format: ExportFormat, taken: &HashSet<PathBuf>) -> PathBuf {
-    let stem = raw.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "anh".into());
+    let mut stem = raw.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "anh".into());
+    if let Some((_, n)) = crate::vcopy::parse(raw) {
+        if let Some(i) = stem.rfind('#') {
+            stem = format!("{}_vc{n}", &stem[..i]);
+        }
+    }
     let ext = format.extension();
     let mut out = dir.join(format!("{stem}.{ext}"));
     let mut k = 2;
