@@ -89,6 +89,12 @@ pub fn merge(params: &EditParams, partial: &Map<String, Value>) -> EditParams {
 /// Áp preset cho một file RAW chưa mở: đọc sidecar (hoặc mặc định), ghép, thêm bước lịch sử,
 /// ghi lại. Không cần giải mã ảnh.
 pub fn apply_to_file(raw_path: &Path, preset: &Preset) -> std::io::Result<()> {
+    apply_partial_to_file(raw_path, &format!("Preset: {}", preset.name), &preset.params)
+}
+
+/// Ghép một phần tham số (preset, thiết lập sao chép từ ảnh khác) vào sidecar của file RAW,
+/// thêm bước lịch sử `label`. Bước "Mở ảnh" bị cắt phần redo như khi chỉnh trong giao diện.
+pub fn apply_partial_to_file(raw_path: &Path, label: &str, partial: &Map<String, Value>) -> std::io::Result<()> {
     if !raw_path.is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "không thấy file"));
     }
@@ -102,8 +108,8 @@ pub fn apply_to_file(raw_path: &Path, preset: &Preset) -> std::io::Result<()> {
     } else {
         history.truncate(idx + 1);
     }
-    let next = merge(&base, &preset.params);
-    history.push(format!("Preset: {}", preset.name), &next);
+    let next = merge(&base, partial);
+    history.push(label, &next);
     let idx = history.len() - 1;
     params::write_sidecar(raw_path, &Sidecar::new(next, history, idx).with_library(lib))
 }
@@ -152,6 +158,15 @@ mod tests {
         assert_eq!(sc.history_index, 1);
         // File không tồn tại -> lỗi, không tạo sidecar.
         assert!(apply_to_file(&dir.join("khong_co.NEF"), &p).is_err());
+
+        // Dán thiết lập: thêm bước lịch sử với nhãn riêng, giữ khoá không được dán.
+        let partial: Map<String, Value> = serde_json::from_str(r#"{"exposure": 0.5}"#).unwrap();
+        apply_partial_to_file(&raw, "Dán thiết lập", &partial).unwrap();
+        let sc = params::load_sidecar_full(&raw).unwrap();
+        assert_eq!(sc.params.exposure, 0.5);
+        assert_eq!(sc.params.temperature, 25.0);
+        assert_eq!(sc.history.entries[2].label, "Dán thiết lập");
+        assert_eq!(sc.history_index, 2);
 
         delete(&dir, &p.name).unwrap();
         assert!(list(&dir).is_empty());

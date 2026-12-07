@@ -316,6 +316,9 @@ button.wide { width: 100%; }
 .exp-progress progress { width: 100%; margin-top: 12px; accent-color: var(--accent); }
 .exp-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 #lib-export { margin-top: 6px; }
+.lib-settings { display: flex; gap: 6px; margin-top: 6px; }
+.lib-settings button { flex: 1; }
+.copy-groups { display: grid; gap: 6px; margin-top: 12px; font-size: 12px; }
 
 /* Cờ chọn/loại, catalog */
 .lib-cell .flag { color: var(--muted); }

@@ -1482,6 +1482,7 @@ async function openPath(path) {
   if (!path) return;
   if (window.Library) window.Library.setActive(false);
   // Ghi nốt sidecar (và thumbnail đã chỉnh) của ảnh trước khi chuyển ảnh.
+  if (state.info && state.info.path !== path && window.Settings) window.Settings.leaving();
   if (state.info) { await saveNow(); await storeEditedThumb(); }
   setBusy(true, 'Đang giải mã RAW…');
   try {
@@ -1511,6 +1512,7 @@ async function openPath(path) {
     view.outW = 0;
     $('btn-export').disabled = false;
     $('btn-preset-save').disabled = false;
+    if (window.Settings) window.Settings.renderHint();
     await render();
   } catch (e) {
     // Engine giải phóng ảnh cũ trước khi giải mã ảnh mới: mở lỗi thì không còn ảnh nào.
@@ -1543,6 +1545,7 @@ function showEmpty() {
   $('empty').classList.remove('hidden');
   $('btn-export').disabled = true;
   $('btn-preset-save').disabled = true;
+  if (window.Settings) window.Settings.renderHint();
   $('meta').innerHTML = '<dt>Chưa mở ảnh</dt><dd></dd>';
   profiles = [];
   syncControls();
