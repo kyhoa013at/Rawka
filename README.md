@@ -22,25 +22,25 @@ Kiến trúc lai gồm ba tầng:
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│  Giao diện (ui/)  HTML/CSS/JS thuần, chạy trong WebView Tauri │
-│  thanh trượt, histogram, lịch sử, điều hướng, filmstrip       │
+│  Giao diện (ui/)  HTML/CSS/JS thuần, chạy trong WebView Tauri│
+│  thanh trượt, histogram, lịch sử, điều hướng, filmstrip      │
 └───────────────▲──────────────────────────────┬───────────────┘
-                │ RGBA8 (IPC nhị phân)          │ invoke(params)
+                │ RGBA8 (IPC nhị phân)         │ invoke(params)
 ┌───────────────┴──────────────────────────────▼───────────────┐
-│  src-tauri/  (Rust) lệnh Tauri: open_raw, render_preview,     │
-│              save_params, export_jpeg                         │
+│  src-tauri/  (Rust) lệnh Tauri: open_raw, render_preview,    │
+│              save_params, export_jpeg                        │
 ├──────────────────────────────────────────────────────────────┤
-│  crates/rawka-engine  (Rust)                                  │
-│   params.rs   tham số + sidecar JSON (không phá huỷ)          │
-│   pipeline.rs toán học màu/tone, đường CPU tham chiếu         │
-│   gpu.rs      wgpu + shaders/develop.wgsl (xem trước realtime) │
+│  crates/rawka-engine  (Rust)                                 │
+│   params.rs   tham số + sidecar JSON (không phá huỷ)         │
+│   pipeline.rs toán học màu/tone, đường CPU tham chiếu        │
+│   gpu.rs      wgpu + shaders/develop.wgsl(xem trước realtime)│
 ├──────────────────────────────────────────────────────────────┤
-│  crates/rawka-sys  (Rust) FFI tới C API, build.rs gọi CMake   │
+│  crates/rawka-sys  (Rust) FFI tới C API, build.rs gọi CMake  │
 ├──────────────────────────────────────────────────────────────┤
-│  core/  (C++17) rawka_core.h — C API nhỏ                       │
-│   decode.cpp  LibRaw: giải mã, demosaic, ma trận màu          │
-│   color.cpp   LittleCMS: Rec.2020 → sRGB, hồ sơ ICC           │
-│   lens.cpp    Lensfun: méo hình, quang sai màu, tối góc        │
+│  core/  (C++17) rawka_core.h — C API nhỏ                     │
+│   decode.cpp  LibRaw: giải mã, demosaic, ma trận màu         │
+│   color.cpp   LittleCMS: Rec.2020 → sRGB, hồ sơ ICC          │
+│   lens.cpp    Lensfun: méo hình, quang sai màu, tối góc      │
 └──────────────────────────────────────────────────────────────┘
 ```
 
