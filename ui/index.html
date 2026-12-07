@@ -109,6 +109,7 @@
         <div class="group-label">Cân bằng trắng</div>
         <select id="wb-preset" class="wide-select" title="Cân bằng trắng theo nguồn sáng (nhiệt độ màu tuyệt đối)">
           <option value="as_shot">Như lúc chụp</option>
+          <option value="auto">Tự động (Ctrl+Shift+U)</option>
           <option value="custom">Tuỳ chỉnh</option>
           <option value="5500">Ánh nắng (5500 K)</option>
           <option value="6500">Trời mây (6500 K)</option>
@@ -119,7 +120,7 @@
         </select>
         <div class="slider" data-key="temperature" data-min="-100" data-max="100" data-step="1" data-label="Nhiệt độ" data-class="temp"></div>
         <div class="slider" data-key="tint" data-min="-100" data-max="100" data-step="1" data-label="Tint" data-class="tint"></div>
-        <div class="group-label">Tông</div>
+        <div class="group-label">Tông <button id="btn-auto-tone" class="link" disabled title="Tự động phơi sáng, tương phản, vùng sáng/tối, trắng/đen (Ctrl+U)">Tự động</button></div>
         <div class="slider" data-key="exposure" data-min="-5" data-max="5" data-step="0.05" data-label="Phơi sáng" data-unit=" EV"></div>
         <div class="slider" data-key="contrast" data-min="-100" data-max="100" data-step="1" data-label="Tương phản"></div>
         <div class="slider" data-key="highlights" data-min="-100" data-max="100" data-step="1" data-label="Vùng sáng"></div>

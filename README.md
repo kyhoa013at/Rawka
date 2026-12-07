@@ -11,7 +11,7 @@ trong file sidecar `<tên ảnh>.rawka.json` đặt cạnh file RAW.
 > có cảnh báo cắt, hiệu chỉnh ống kính (Lensfun, bật/tắt từng phần), cắt/xoay/lật/thẳng ảnh,
 > giảm nhiễu độ sáng/màu, mặt nạ chỉnh cục bộ (cọ, gradient thẳng/tròn, chọn bầu trời tự động),
 > xem trước thời gian thực trên GPU, xem 100% từ ảnh gốc, lịch sử lưu trong
-> sidecar, preset áp cho nhiều ảnh, sao chép/dán/đồng bộ thiết lập, khôi phục vùng cháy, hồ sơ màu DCP, xuất JPEG / TIFF 16-bit
+> sidecar, preset áp cho nhiều ảnh, sao chép/dán/đồng bộ thiết lập, tự động tông và cân trắng, khôi phục vùng cháy, hồ sơ màu DCP, xuất JPEG / TIFF 16-bit
 > (sRGB, Display P3, Adobe RGB, ProPhoto; thu nhỏ; hàng loạt), thư viện ảnh (duyệt thư mục, catalog
 > SQLite tìm trên nhiều thư mục, thumbnail áp chỉnh sửa, sao, nhãn màu, cờ chọn/loại, đọc sao từ XMP
 > và máy ảnh, lọc; phím G/D chuyển Thư viện/Chỉnh sửa). Xem [docs/ROADMAP.md](docs/ROADMAP.md).

@@ -6,6 +6,7 @@ const invoke = T ? T.core.invoke : null;
 // Hồ sơ màu DCP cho máy của ảnh đang mở: [{ name, path }] (xem refreshProfiles).
 const PROFILE_DIRS_KEY = 'rawka.profile.dirs';
 let profiles = [];
+let autoWb = null; // { path, temperature, tint }: kết quả cân trắng tự động gần nhất, để hiện "Tự động"
 
 const RAW_EXTS = ['cr2', 'cr3', 'crw', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'raf', 'orf', 'rw2', 'pef', 'dng',
   'srw', 'x3f', '3fr', 'iiq', 'mos', 'erf', 'kdc', 'mrw', 'rwl'];
@@ -225,6 +226,7 @@ function syncWbPreset() {
   const t = state.params.temperature, tint = state.params.tint;
   let v = 'custom';
   if (t === 0 && tint === 0) v = 'as_shot';
+  else if (autoWb && autoWb.path === (state.info && state.info.path) && autoWb.temperature === t && autoWb.tint === tint) v = 'auto';
   else if (asShotKelvin() && tint === 0) {
     const o = [...$('wb-preset').options].find((o) => /^\d/.test(o.value) && Math.abs(kelvinToTemp(parseInt(o.value, 10)) - t) < 0.05);
     if (o) v = o.value;
@@ -232,9 +234,43 @@ function syncWbPreset() {
   $('wb-preset').value = v;
 }
 
+// ---------- Tự động ----------
+// Engine ước lượng trên ảnh thu nhỏ (crates/rawka-engine/src/auto.rs); chỉ lấy các thanh được
+// tự động từ kết quả, các thanh khác giữ giá trị hiện tại (người dùng có thể vừa kéo trong lúc chờ).
+const AUTO_TONE_KEYS = ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'];
+let autoBusy = false;
+
+async function autoAdjust({ tone = false, wb = false }) {
+  if (!state.info || autoBusy) return;
+  autoBusy = true;
+  const path = state.info.path;
+  $('status-render').textContent = 'Đang tự động…';
+  try {
+    const r = await invoke('auto_adjust', { params: state.params, tone, wb });
+    if (!state.info || state.info.path !== path) return;
+    const keys = [...(wb ? ['temperature', 'tint'] : []), ...(tone ? AUTO_TONE_KEYS : [])];
+    const next = { ...state.params };
+    for (const k of keys) next[k] = r[k];
+    state.params = next;
+    if (wb) autoWb = { path, temperature: r.temperature, tint: r.tint };
+    syncControls();
+    requestRender();
+    commit(tone && wb ? 'Tự động' : tone ? 'Tự động: tông' : 'Cân bằng trắng: Tự động');
+    $('status-render').textContent = '';
+  } catch (e) {
+    showError('Không tự động được', e);
+    syncWbPreset();
+  } finally {
+    autoBusy = false;
+  }
+}
+
+$('btn-auto-tone').onclick = () => autoAdjust({ tone: true });
+
 $('wb-preset').onchange = (e) => {
   const v = e.target.value;
   if (v === 'custom') { syncTemperatureRange(); return; }
+  if (v === 'auto') { autoAdjust({ wb: true }); return; }
   const t = v === 'as_shot' ? 0 : kelvinToTemp(parseInt(v, 10));
   state.params.temperature = Math.max(sliders.temperature.min, Math.min(sliders.temperature.max, t));
   state.params.tint = 0;
@@ -1512,6 +1548,7 @@ async function openPath(path) {
     view.outW = 0;
     $('btn-export').disabled = false;
     $('btn-preset-save').disabled = false;
+    $('btn-auto-tone').disabled = false;
     if (window.Settings) window.Settings.renderHint();
     await render();
   } catch (e) {
@@ -1545,6 +1582,7 @@ function showEmpty() {
   $('empty').classList.remove('hidden');
   $('btn-export').disabled = true;
   $('btn-preset-save').disabled = true;
+  $('btn-auto-tone').disabled = true;
   if (window.Settings) window.Settings.renderHint();
   $('meta').innerHTML = '<dt>Chưa mở ảnh</dt><dd></dd>';
   profiles = [];
@@ -1671,6 +1709,8 @@ window.addEventListener('keydown', (e) => {
     const k = e.key.toLowerCase();
     if (k === 'z' && !e.shiftKey) { e.preventDefault(); gotoHistory(state.histIndex - 1); }
     if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); gotoHistory(state.histIndex + 1); }
+    if (k === 'u' && !e.shiftKey && !e.altKey) { e.preventDefault(); autoAdjust({ tone: true }); }
+    if (k === 'u' && e.shiftKey && !e.altKey) { e.preventDefault(); autoAdjust({ wb: true }); }
     if (e.key === '[') { e.preventDefault(); rotate90(-1); }
     if (e.key === ']') { e.preventDefault(); rotate90(1); }
   }
