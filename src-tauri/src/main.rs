@@ -11,7 +11,7 @@ use rawka_engine::{
     export::ExportOptions,
     history::PackedHistory,
     library::{self, FolderListing, ThumbCache},
-    params::{ColorLabel, EditParams, Flag},
+    params::{self, ColorLabel, EditParams, Flag},
     presets::{self, Preset},
     Engine, LensStatus, OpenInfo, PreviewFrame,
 };
@@ -239,6 +239,33 @@ async fn apply_preset_to_files(name: String, paths: Vec<String>, app: tauri::App
         Ok(res)
     })
     .await
+}
+
+/// Dán thiết lập (một phần tham số) cho nhiều file RAW: chỉ ghi sidecar, thêm bước lịch sử `label`.
+#[tauri::command]
+async fn apply_params_to_files(
+    label: String,
+    params: serde_json::Map<String, serde_json::Value>,
+    paths: Vec<String>,
+) -> Result<ApplyResult, String> {
+    blocking(move || {
+        let mut res = ApplyResult { applied: 0, failed: Vec::new() };
+        for p in paths {
+            match presets::apply_partial_to_file(&PathBuf::from(&p), &label, &params) {
+                Ok(()) => res.applied += 1,
+                Err(e) => res.failed.push((p, e.to_string())),
+            }
+        }
+        Ok(res)
+    })
+    .await
+}
+
+/// Tham số đã lưu của một file RAW (sidecar, hoặc mặc định nếu chưa chỉnh): nguồn khi sao chép/
+/// đồng bộ thiết lập từ Thư viện.
+#[tauri::command]
+async fn read_params(path: String) -> Result<EditParams, String> {
+    blocking(move || Ok(params::load_sidecar(&PathBuf::from(&path)).unwrap_or_default())).await
 }
 
 #[tauri::command]
@@ -566,6 +593,8 @@ fn main() {
             save_preset,
             delete_preset,
             apply_preset_to_files,
+            apply_params_to_files,
+            read_params,
             export_image,
             set_profile_dirs,
             list_profiles,

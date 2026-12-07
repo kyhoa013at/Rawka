@@ -31,6 +31,15 @@
         <dl id="meta" class="meta"><dt>Chưa mở ảnh</dt><dd></dd></dl>
       </section>
       <section class="card">
+        <h3>Thiết lập</h3>
+        <div class="row-buttons">
+          <button id="btn-copy" disabled title="Sao chép thiết lập của ảnh này (Ctrl+Shift+C)">Sao chép…</button>
+          <button id="btn-paste" disabled title="Dán thiết lập đã sao chép (Ctrl+Shift+V)">Dán</button>
+          <button id="btn-previous" disabled title="Áp toàn bộ thiết lập của ảnh vừa chỉnh trước đó, trừ mặt nạ (Ctrl+Alt+V)">Như ảnh trước</button>
+        </div>
+        <div class="hint" id="clip-hint"></div>
+      </section>
+      <section class="card">
         <h3>Preset <button id="btn-preset-save" class="link" disabled>+ Lưu preset…</button></h3>
         <form id="preset-form" class="preset-form hidden">
           <input id="preset-name" type="text" placeholder="Tên preset" maxlength="80" />
@@ -313,6 +322,10 @@
           </div>
         </div>
         <button id="lib-open" class="primary wide" disabled>Mở trong Chỉnh sửa</button>
+        <div class="lib-settings">
+          <button id="lib-sync" disabled title="Chép thiết lập của ảnh đang chọn chính (viền sáng) sang các ảnh đã chọn còn lại">Đồng bộ thiết lập…</button>
+          <button id="lib-paste" disabled title="Dán thiết lập đã sao chép cho các ảnh đã chọn (Ctrl+Shift+V)">Dán thiết lập</button>
+        </div>
         <button id="lib-export" class="wide" disabled title="Xuất các ảnh đã chọn theo chỉnh sửa đã lưu (Ctrl+Shift+E)">Xuất ảnh đã chọn…</button>
         <label class="check" title="Ghi sao, nhãn màu (và cờ loại = -1 sao) ra file .xmp cạnh ảnh RAW để Lightroom, Bridge, darktable… đọc được. File .xmp có sẵn chỉ được sửa hai thuộc tính này."><input type="checkbox" id="lib-write-xmp" /> Ghi sao/nhãn ra file .xmp</label>
       </section>
@@ -325,6 +338,7 @@
         <div class="hint lib-keys">
           <b>0–5</b> chấm sao · <b>6–9</b> nhãn đỏ, vàng, lục, lam<br />
           <b>P</b> chọn · <b>X</b> loại · <b>U</b> bỏ cờ · <b>Ctrl+Shift+E</b> xuất ảnh đã chọn<br />
+          <b>Ctrl+Shift+C / V</b> sao chép / dán thiết lập<br />
           <b>Mũi tên</b> chọn ảnh · <b>Shift/Ctrl + nhấp</b> chọn nhiều · <b>Ctrl+A</b> chọn hết<br />
           <b>Enter</b> hoặc nhấp đúp: mở chỉnh sửa · <b>G</b> thư viện · <b>D</b> chỉnh sửa
         </div>
@@ -336,6 +350,26 @@
     <div id="film" class="film"></div>
     <div class="status"><span id="status-backend"></span><span id="status-render"></span></div>
   </footer>
+
+  <dialog id="copy-dialog" class="export-dialog">
+    <form onsubmit="return false">
+      <h2 id="copy-title">Sao chép thiết lập</h2>
+      <div id="copy-sub" class="hint"></div>
+      <div class="copy-groups">
+        <label class="check"><input type="checkbox" data-group="wb" /> Cân bằng trắng</label>
+        <label class="check"><input type="checkbox" data-group="tone" /> Tông &amp; màu (phơi sáng, đường cong, HSL, hồ sơ màu…)</label>
+        <label class="check"><input type="checkbox" data-group="detail" /> Chi tiết (độ nét, giảm nhiễu, demosaic, vùng cháy)</label>
+        <label class="check"><input type="checkbox" data-group="lens" /> Ống kính</label>
+        <label class="check"><input type="checkbox" data-group="geometry" /> Cắt &amp; xoay</label>
+        <label class="check"><input type="checkbox" data-group="masks" /> Mặt nạ (thay toàn bộ mặt nạ của ảnh đích)</label>
+      </div>
+      <div class="row-buttons"><button type="button" id="copy-all" class="link">Chọn hết</button><button type="button" id="copy-none" class="link">Bỏ hết</button></div>
+      <div class="exp-actions">
+        <button type="button" id="copy-cancel">Huỷ</button>
+        <button type="button" id="copy-ok" class="primary">Sao chép</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="export-dialog" class="export-dialog">
     <form id="exp-form" method="dialog">
@@ -385,5 +419,6 @@
   <script src="masks.js"></script>
   <script src="library.js"></script>
   <script src="export.js"></script>
+  <script src="settings.js"></script>
 </body>
 </html>

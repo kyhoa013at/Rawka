@@ -11,7 +11,7 @@ trong file sidecar `<tên ảnh>.rawka.json` đặt cạnh file RAW.
 > có cảnh báo cắt, hiệu chỉnh ống kính (Lensfun, bật/tắt từng phần), cắt/xoay/lật/thẳng ảnh,
 > giảm nhiễu độ sáng/màu, mặt nạ chỉnh cục bộ (cọ, gradient thẳng/tròn, chọn bầu trời tự động),
 > xem trước thời gian thực trên GPU, xem 100% từ ảnh gốc, lịch sử lưu trong
-> sidecar, preset áp cho nhiều ảnh, khôi phục vùng cháy, hồ sơ màu DCP, xuất JPEG / TIFF 16-bit
+> sidecar, preset áp cho nhiều ảnh, sao chép/dán/đồng bộ thiết lập, khôi phục vùng cháy, hồ sơ màu DCP, xuất JPEG / TIFF 16-bit
 > (sRGB, Display P3, Adobe RGB, ProPhoto; thu nhỏ; hàng loạt), thư viện ảnh (duyệt thư mục, catalog
 > SQLite tìm trên nhiều thư mục, thumbnail áp chỉnh sửa, sao, nhãn màu, cờ chọn/loại, đọc sao từ XMP
 > và máy ảnh, lọc; phím G/D chuyển Thư viện/Chỉnh sửa). Xem [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -110,6 +110,11 @@ nghĩa là một điểm ảnh gốc trên một điểm màn hình thật (đã
   các nhóm tham số được chọn khi lưu (cân trắng, tông & màu, chi tiết, ống kính, cắt & xoay).
   Áp preset là ghép các khoá đó vào tham số hiện có. "⧉" áp cho nhiều file RAW cùng lúc: chỉ ghi
   sidecar (thêm một bước lịch sử), không cần giải mã ảnh.
+- Sao chép / dán thiết lập (Ctrl+Shift+C / Ctrl+Shift+V, thẻ "Thiết lập"): chọn nhóm như preset,
+  thêm "Mặt nạ"; mặc định không chép cắt & xoay và mặt nạ. Thiết lập đã chép còn sau khi khởi động
+  lại. "Như ảnh trước" (Ctrl+Alt+V) áp toàn bộ thiết lập (trừ mặt nạ) của ảnh vừa chỉnh. Trong Thư
+  viện: dán cho các ảnh đã chọn, hoặc "Đồng bộ thiết lập" từ ảnh đang chọn chính sang các ảnh còn
+  lại; ảnh chưa mở chỉ ghi sidecar, thumbnail tự dựng lại.
 
 ## Cấu trúc thư mục
 

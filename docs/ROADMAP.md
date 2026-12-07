@@ -64,6 +64,11 @@
     develop theo sidecar; chưa chỉnh: JPEG nhúng). Khác cảnh thì so thống kê với giới hạn chặt
     (tông da, cân trắng, độ dốc đường cong).
 
+## Đã có (v0.6)
+
+- Sao chép / dán thiết lập theo nhóm (Ctrl+Shift+C/V), "Như ảnh trước" (Ctrl+Alt+V), đồng bộ thiết
+  lập và dán cho nhiều ảnh trong Thư viện (ghi sidecar, có bước lịch sử, thumbnail dựng lại).
+
 ## Tiếp theo (gợi ý theo thứ tự)
 
 1. **Demosaic**: AMaZE (cần cài đặt riêng vì bản có sẵn là GPL-3); demosaic X-Trans riêng.

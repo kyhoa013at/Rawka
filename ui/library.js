@@ -475,6 +475,24 @@ window.Library = (() => {
     if (cell) openInEditor(cell.dataset.path);
   });
 
+  // ---------- Đồng bộ / dán thiết lập (ui/settings.js) ----------
+  function refreshActions() {
+    const n = targets().length;
+    $('lib-sync').disabled = !(lib.focus && lib.selected.size > 1 && lib.selected.has(lib.focus));
+    $('lib-sync').textContent = lib.selected.size > 1 ? `Đồng bộ ${lib.selected.size - 1} ảnh…` : 'Đồng bộ thiết lập…';
+    $('lib-paste').disabled = !n || !(window.Settings && Settings.hasClip());
+  }
+
+  // Sidecar vừa đổi ngoài trình chỉnh sửa: bỏ thumbnail cũ, tải lại (engine dựng bản áp chỉnh
+  // sửa ở nền rồi báo "thumb-updated").
+  function refreshThumbs(paths) {
+    for (const p of paths) {
+      if (!lib.thumbs.has(p)) continue;
+      dropThumb(p);
+      if (lib.cells.has(p) || p === lib.focus) loadThumb(p, true);
+    }
+  }
+
   // ---------- Sao, nhãn ----------
   function targets() {
     if (lib.selected.size) return [...lib.selected];
@@ -594,6 +612,7 @@ window.Library = (() => {
     $('lib-flag-pick').classList.toggle('on', !!ph && ph.flag === 'pick');
     $('lib-flag-reject').classList.toggle('on', !!ph && ph.flag === 'reject');
     $('lib-export').disabled = !targets().length;
+    refreshActions();
     $('lib-export').textContent = lib.selected.size > 1 ? `Xuất ${lib.selected.size} ảnh…` : 'Xuất ảnh đã chọn…';
     [...$('lib-rate-stars').children].forEach((b, i) => {
       b.classList.toggle('on', !!ph && i < ph.rating);
@@ -734,6 +753,8 @@ window.Library = (() => {
     const t = e.target;
     const typing = (t instanceof HTMLInputElement && (t.type === 'text' || t.type === 'search')) || t instanceof HTMLTextAreaElement;
     if (typing) { if (e.key === 'Escape') t.blur(); return; }
+    // Hộp thoại (xuất, sao chép thiết lập) đang mở: phím thuộc về hộp thoại.
+    if (document.querySelector('dialog[open]')) return;
     const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
     const k = e.key.toLowerCase();
     if (plain && k === 'g' && !lib.active) { e.preventDefault(); setActive(true); return; }
@@ -749,6 +770,8 @@ window.Library = (() => {
       return;
     }
     if ((e.ctrlKey || e.metaKey) && k === 'o') { e.preventDefault(); pickFolder(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && k === 'c') { e.preventDefault(); Settings.copyFrom(lib.focus); return; }
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && k === 'v') { e.preventDefault(); Settings.paste(targets()); return; }
     if (!plain && !e.shiftKey) return;
     if (/^[0-5]$/.test(e.key) && plain) { e.preventDefault(); setMeta(targets(), { rating: Number(e.key) }); return; }
     if (plain && k === 'p') { e.preventDefault(); setFlag('pick'); return; }
@@ -777,6 +800,11 @@ window.Library = (() => {
   renderAfterView();
 
   $('lib-export').onclick = () => Exporter.openBatch(targets());
+  $('lib-sync').onclick = () => Settings.sync(lib.focus, [...lib.selected]);
+  $('lib-paste').onclick = () => Settings.paste(targets());
 
-  return { setActive, openFolder, renderFilmInto, handleDrop, isActive: () => lib.active, selection: targets };
+  return {
+    setActive, openFolder, renderFilmInto, handleDrop, isActive: () => lib.active, selection: targets,
+    refreshActions, refreshThumbs,
+  };
 })();
