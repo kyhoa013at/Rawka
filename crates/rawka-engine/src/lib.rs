@@ -6,6 +6,7 @@
 //! - `library`: thư viện ảnh (quét thư mục, thumbnail, sao/nhãn màu)
 //! - `Engine`: phiên làm việc với một ảnh (mở, xem trước, xuất)
 
+pub mod auto;
 pub mod catalog;
 pub mod colormatch;
 pub mod dcp;
@@ -669,6 +670,18 @@ impl Engine {
             t0.elapsed().as_millis() - load_ms
         );
         Ok(learned)
+    }
+
+    /// Tự động cân trắng và/hoặc các thanh tông (xem `auto`): trả về tham số mới cho ảnh đang mở.
+    pub fn auto_adjust(&mut self, params: &EditParams, what: auto::AutoWhat) -> Result<EditParams> {
+        let p = params.sanitized();
+        self.ensure_decoded(&p)?;
+        let s = self.session.as_ref().ok_or(EngineError::NoImage)?;
+        let t0 = std::time::Instant::now();
+        let src = downscale(&s.preview, auto::AUTO_EDGE);
+        let out = auto::auto_adjust(&src, &p, what);
+        log::info!("tự động ({what:?}): {} ms", t0.elapsed().as_millis());
+        Ok(out)
     }
 
     pub fn profiles(&self) -> Vec<dcp::ProfileInfo> {

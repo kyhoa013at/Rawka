@@ -68,6 +68,11 @@
 
 - Sao chép / dán thiết lập theo nhóm (Ctrl+Shift+C/V), "Như ảnh trước" (Ctrl+Alt+V), đồng bộ thiết
   lập và dán cho nhiều ảnh trong Thư viện (ghi sidecar, có bước lịch sử, thumbnail dựng lại).
+- Tự động (`auto`): nút "Tự động" của nhóm Tông (Ctrl+U) giải lần lượt phơi sáng, tương phản,
+  vùng sáng/tối, trắng/đen bằng develop thử ảnh thu nhỏ 256 px và đo phân vị độ sáng; "Tự động"
+  trong danh sách cân bằng trắng (Ctrl+Shift+U) trung hoà vùng gần xám (hai lượt ngưỡng sắc độ,
+  nghiêng về vùng sáng), chỉ sửa 75% độ lệch và tối đa ±70 mired / ±30 tint để giữ màu ánh sáng
+  (nắng chiều, đèn vàng). Ước lượng trên toàn khung, chưa theo vùng cắt.
 
 ## Tiếp theo (gợi ý theo thứ tự)
 

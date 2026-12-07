@@ -163,7 +163,7 @@ fn trim_black_border(img: image::RgbImage) -> image::RgbImage {
 
 /// Chuyển đổi Rec.2020 tuyến tính <-> Oklab, đo trong sRGB đã kẹp: ảnh mẫu (và file xuất) bị cắt
 /// ở biên gam sRGB, nên ảnh develop cũng phải bị cắt như vậy thì thống kê mới so được với nhau.
-struct Oklab {
+pub(crate) struct Oklab {
     to_srgb: [[f32; 3]; 3],
     from_srgb: [[f32; 3]; 3],
     m1: [[f32; 3]; 3],
@@ -185,7 +185,7 @@ fn mv(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
 const LUMA_SRGB: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
 impl Oklab {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Oklab {
             to_srgb: f32m(&pipeline::REC2020_TO_SRGB),
             from_srgb: f32m(&pipeline::invert(&pipeline::REC2020_TO_SRGB)),
@@ -207,16 +207,16 @@ impl Oklab {
 
 /// Một điểm ảnh hiển thị đã phân tích.
 #[derive(Debug, Clone, Copy)]
-struct Px {
+pub(crate) struct Px {
     /// Từng kênh Rec.2020 theo thang cảm nhận (toạ độ của đường cong tông).
     p: [f32; 3],
     /// Độ sáng cảm nhận Y^(1/2.2).
-    lum: f32,
-    lab: [f32; 3],
-    chroma: f32,
+    pub(crate) lum: f32,
+    pub(crate) lab: [f32; 3],
+    pub(crate) chroma: f32,
     hue_deg: f32,
     /// Có kênh sRGB bị cắt (trắng cháy, hoặc màu rực ngoài gam sRGB).
-    clipped: bool,
+    pub(crate) clipped: bool,
 }
 
 fn analyse(o: &Oklab, rgb: [f32; 3]) -> Px {
@@ -244,7 +244,7 @@ fn analyse_all(o: &Oklab, rgb: &[f32]) -> Vec<Px> {
     rgb.par_chunks_exact(3).map(|v| analyse(o, [v[0], v[1], v[2]])).collect()
 }
 
-fn develop(o: &Oklab, src: &[f32], p: &EditParams) -> Vec<Px> {
+pub(crate) fn develop(o: &Oklab, src: &[f32], p: &EditParams) -> Vec<Px> {
     let c = DevelopConstants::from_params(p);
     src.par_chunks_exact(3).map(|v| analyse(o, c.apply([v[0], v[1], v[2]]))).collect()
 }

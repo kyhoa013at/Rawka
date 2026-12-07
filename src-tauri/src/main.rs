@@ -159,6 +159,22 @@ async fn learn_color(
     .await
 }
 
+/// Tự động cân trắng (`wb`) và/hoặc các thanh tông (`tone`) cho ảnh đang mở.
+#[tauri::command]
+async fn auto_adjust(
+    params: EditParams,
+    tone: bool,
+    wb: bool,
+    engine: State<'_, SharedEngine>,
+) -> Result<EditParams, String> {
+    let engine = Arc::clone(&engine);
+    blocking(move || {
+        let what = rawka_engine::auto::AutoWhat { tone, white_balance: wb };
+        lock(&engine)?.auto_adjust(&params, what).map_err(|e| e.to_string())
+    })
+    .await
+}
+
 /// File RAW truyền qua dòng lệnh (`rawka ANH.NEF`, hoặc liên kết loại file của hệ điều hành).
 #[tauri::command]
 fn startup_file() -> Option<String> {
@@ -587,6 +603,7 @@ fn main() {
             render_preview,
             render_region,
             learn_color,
+            auto_adjust,
             lens_status,
             save_params,
             list_presets,
