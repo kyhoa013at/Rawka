@@ -1,4 +1,5 @@
-//! Kết xuất tuyến tính theo vùng: giảm nhiễu -> Dehaze/Clarity/Texture -> làm nét -> sửa ống kính -> hình học (xoay/cắt)
+//! Kết xuất tuyến tính theo vùng: bù tối góc tay -> giảm nhiễu -> khử viền -> Dehaze/Clarity/Texture
+//! -> làm nét -> sửa ống kính -> hình học (xoay/cắt)
 //! -> lấy mẫu.
 //!
 //! Mọi đường kết xuất (ảnh xem trước, vùng 100%, xuất file theo dải) đều đi qua
@@ -6,6 +7,7 @@
 //! file xuất từng điểm ảnh, còn tham số "develop" (cân trắng, tông, màu) áp dụng sau trên
 //! GPU hoặc CPU.
 
+use crate::defringe::{DefringeOp, Manual};
 use crate::denoise::{self, NoiseSigma};
 use crate::geometry::GeomMap;
 use crate::localcontrast::LocalContrast;
@@ -115,7 +117,23 @@ pub fn render_linear(
     // Vùng cần trong không gian ảnh đã sửa ống kính (= toạ độ mức nguồn).
     let u1 = region.x + ow as f64 / region.scale;
     let v1 = region.y + oh as f64 / region.scale;
-    let (bx0, by0, bx1, by1) = gm.source_bounds(region.x, region.y, u1, v1);
+    let (mut bx0, mut by0, mut bx1, mut by1) = gm.source_bounds(region.x, region.y, u1, v1);
+    let manual = Manual::new(&p.lens_manual, full_w, full_h);
+    if let Some(m) = manual.filter(|m| m.has_distortion()) {
+        // Ảnh của hình chữ nhật qua phép chỉnh méo (xuyên tâm, liên tục) bị bao bởi ảnh của biên.
+        let (x0, y0, x1, y1) = (bx0, by0, bx1, by1);
+        let mut b = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for k in 0..=32 {
+            let t = k as f64 / 32.0;
+            for (x, y) in
+                [(x0 + t * (x1 - x0), y0), (x0 + t * (x1 - x0), y1), (x0, y0 + t * (y1 - y0)), (x1, y0 + t * (y1 - y0))]
+            {
+                let (sx, sy) = m.undistort(x, y);
+                b = (b.0.min(sx), b.1.min(sy), b.2.max(sx), b.3.max(sy));
+            }
+        }
+        (bx0, by0, bx1, by1) = b;
+    }
     let bbox = clamp_rect(
         Rect {
             x: (bx0 / f).floor() as i32 - 2,
@@ -136,13 +154,22 @@ pub fn render_linear(
     let nr = p.nr_luma > 0.0 || p.nr_chroma > 0.0;
     let sharp = Sharpen::from_params(p, f);
     let local = LocalContrast::from_params(p, f, full_w.max(full_h), level.airlight);
-    let margin =
-        if nr { denoise::MARGIN } else { 0 } + sharp.map_or(0, |s| s.margin()) + local.map_or(0, |l| l.margin());
+    let fringe = DefringeOp::from_params(p, f);
+    let margin = if nr { denoise::MARGIN } else { 0 }
+        + sharp.map_or(0, |s| s.margin())
+        + local.map_or(0, |l| l.margin())
+        + fringe.map_or(0, |d| d.margin());
     let win = lens_win.unwrap_or(bbox);
     let win = if margin > 0 { clamp_rect(expand(win, margin), lw, lh) } else { win };
     let mut buf = crop_window(level.img, win);
+    if let Some(m) = &manual {
+        m.vignette(&mut buf, win.w as usize, win.x, win.y, f);
+    }
     if nr {
         denoise::denoise(&mut buf, win.w as usize, win.h as usize, level.noise, p.nr_luma, p.nr_chroma);
+    }
+    if let Some(d) = &fringe {
+        crate::defringe::apply(&mut buf, win.w as usize, win.h as usize, d);
     }
     if let Some(l) = &local {
         crate::localcontrast::apply(&mut buf, win.w as usize, win.h as usize, l);
@@ -174,6 +201,10 @@ pub fn render_linear(
                     let u = region.x + (i as f64 + (sx as f64 + 0.5) / ss as f64) / region.scale;
                     let v = region.y + (j as f64 + (sy as f64 + 0.5) / ss as f64) / region.scale;
                     let (x, y) = gm.to_source(u, v);
+                    let (x, y) = match &manual {
+                        Some(m) => m.undistort(x, y),
+                        None => (x, y),
+                    };
                     // Ngoài ảnh (góc trống khi xoay tinh, thấy trong chế độ cắt): để đen.
                     if x < -0.5 || y < -0.5 || x > full_w as f64 + 0.5 || y > full_h as f64 + 0.5 {
                         continue;

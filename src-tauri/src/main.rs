@@ -175,6 +175,17 @@ async fn auto_adjust(
     .await
 }
 
+/// Upright tự động (xem `rawka_engine::upright`).
+#[tauri::command]
+async fn auto_upright(
+    params: EditParams,
+    mode: rawka_engine::upright::UprightMode,
+    engine: State<'_, SharedEngine>,
+) -> Result<EditParams, String> {
+    let engine = Arc::clone(&engine);
+    blocking(move || lock(&engine)?.auto_upright(&params, mode).map_err(|e| e.to_string())).await
+}
+
 /// File RAW truyền qua dòng lệnh (`rawka ANH.NEF`, hoặc liên kết loại file của hệ điều hành).
 #[tauri::command]
 fn startup_file() -> Option<String> {
@@ -652,6 +663,7 @@ fn main() {
             render_region,
             learn_color,
             auto_adjust,
+            auto_upright,
             lens_status,
             save_params,
             list_presets,

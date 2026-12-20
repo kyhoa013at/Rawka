@@ -7,7 +7,7 @@
 //!       [--tiff] [--space srgb|display_p3|adobe_rgb|pro_photo] [--long-edge 2048] [--quality 92]
 //!       [--kelvin 5500] [--vibrance N] [--saturation N] [--hue-preserve 0..100] [--sharpen 0..150]
 //!       [--sharpen-radius 0.5..3] [--sharpen-masking 0..100] [--out-sharpen low|standard|high]
-//!       [--no-metadata] [--learn MAU.jpg | --learn-camera] [--params '{"clarity":40}' | thamso.json]
+//!       [--no-metadata] [--learn MAU.jpg | --learn-camera] [--params '{"clarity":40}' | thamso.json] [--upright auto|level|vertical|full]
 use rawka_engine::{
     params::{CropRect, DemosaicMethod, EditParams},
     Engine,
@@ -28,6 +28,7 @@ fn main() {
     let mut opts = rawka_engine::export::ExportOptions::default();
     let mut kelvin: Option<f64> = None;
     let mut learn: Option<Option<PathBuf>> = None;
+    let mut upright: Option<rawka_engine::upright::UprightMode> = None;
     let rest: Vec<String> = args.collect();
     let mut i = 0;
     while i < rest.len() {
@@ -165,6 +166,11 @@ fn main() {
                 }
                 i += 1;
             }
+            "--upright" => {
+                upright =
+                    rest.get(i + 1).and_then(|m| serde_json::from_value(serde_json::Value::String(m.clone())).ok());
+                i += 1;
+            }
             other => eprintln!("bỏ qua tham số lạ: {other}"),
         }
         i += 1;
@@ -182,6 +188,18 @@ fn main() {
     );
     println!("hồ sơ ống kính: {:?} ({:?})", info.lens_profile, info.lens_status);
     println!("nhiệt độ lúc chụp: {:?} K", info.as_shot_kelvin);
+    if let Some(mode) = upright {
+        match engine.auto_upright(&p, mode) {
+            Ok(q) => {
+                println!(
+                    "upright: góc {} · dọc {} · ngang {}",
+                    q.geometry.angle, q.geometry.perspective.vertical, q.geometry.perspective.horizontal
+                );
+                p = q;
+            }
+            Err(e) => eprintln!("upright lỗi: {e}"),
+        }
+    }
     if let Some(k) = kelvin {
         match info.as_shot_kelvin {
             Some(a) => p.temperature = rawka_engine::pipeline::kelvin_to_temperature(a, k),

@@ -46,43 +46,107 @@ function maskOverlay() {
 }
 
 // ---------- Toạ độ: màn hình <-> ảnh đầu ra <-> ảnh nguồn (giống geometry.rs: GeomMap) ----------
+// Cả chuỗi đầu ra -> nguồn là một phép chiếu 3×3 (có chỉnh phối cảnh), tính y hệt bên Rust.
+const Geo = (() => {
+  const mul = (a, b) => [0, 1, 2].map((i) => [0, 1, 2].map((j) => a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j]));
+  function inv(m) {
+    const [[a, b, c], [d, e, f], [g, h, i]] = m;
+    const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g), k = 1 / det;
+    return [
+      [(e * i - f * h) * k, (c * h - b * i) * k, (b * f - c * e) * k],
+      [(f * g - d * i) * k, (a * i - c * g) * k, (c * d - a * f) * k],
+      [(d * h - e * g) * k, (b * g - a * h) * k, (a * e - b * d) * k],
+    ];
+  }
+  function project(m, x, y) {
+    let w = m[2][0] * x + m[2][1] * y + m[2][2];
+    if (Math.abs(w) < 1e-12) w = w < 0 ? -1e-12 : 1e-12;
+    return [(m[0][0] * x + m[0][1] * y + m[0][2]) / w, (m[1][0] * x + m[1][1] * y + m[1][2]) / w];
+  }
+  const translate = (x, y) => [[1, 0, x], [0, 1, y], [0, 0, 1]];
+  const PERSPECTIVE_MAX_DEG = 30;
+  const DEF = { vertical: 0, horizontal: 0, aspect: 0, scale: 100, x_offset: 0, y_offset: 0, constrain: true };
+  function rawHomography(p, w, h) {
+    const cx = w / 2, cy = h / 2, f = Math.max(w, h);
+    const tv = (-p.vertical / 100 * PERSPECTIVE_MAX_DEG) * Math.PI / 180;
+    const th = (p.horizontal / 100 * PERSPECTIVE_MAX_DEG) * Math.PI / 180;
+    const sv = Math.sin(tv), cv = Math.cos(tv), sh = Math.sin(th), ch = Math.cos(th);
+    const rx = [[1, 0, 0], [0, cv, -sv], [0, sv, cv]];
+    const ry = [[ch, 0, sh], [0, 1, 0], [-sh, 0, ch]];
+    const r = mul(ry, rx);
+    const k = [[f, 0, cx], [0, f, cy], [0, 0, 1]];
+    const kinv = [[1 / f, 0, -cx / f], [0, 1 / f, -cy / f], [0, 0, 1]];
+    let hm = mul(k, mul(r, kinv));
+    const [pcx, pcy] = project(hm, cx, cy);
+    hm = mul(translate(cx - pcx, cy - pcy), hm);
+    const a = p.aspect / 100;
+    const sx = Math.sqrt(2 ** (a * 0.5)), sy = 1 / Math.sqrt(2 ** (a * 0.5));
+    const s = p.scale / 100;
+    const ox = p.x_offset / 100 * w * 0.25, oy = p.y_offset / 100 * h * 0.25;
+    const post = [[sx * s, 0, cx + ox - sx * s * cx], [0, sy * s, cy + oy - sy * s * cy], [0, 0, 1]];
+    return mul(post, hm);
+  }
+  function constrainZoom(hm, w, h) {
+    const cx = w / 2, cy = h / 2;
+    const inside = (z) => {
+      const m = inv(mul([[z, 0, cx - z * cx], [0, z, cy - z * cy], [0, 0, 1]], hm));
+      for (let k = 0; k <= 16; k++) {
+        const t = k / 16;
+        for (const [x, y] of [[t * w, 0], [t * w, h], [0, t * h], [w, t * h]]) {
+          const [sx, sy] = project(m, x, y);
+          if (!(sx >= -0.5 && sy >= -0.5 && sx <= w + 0.5 && sy <= h + 0.5)) return false;
+        }
+      }
+      return true;
+    };
+    let lo = 0.25, hi = 8;
+    if (inside(lo)) hi = lo;
+    for (let i = 0; i < 40; i++) {
+      const mid = 0.5 * (lo + hi);
+      if (inside(mid)) hi = mid; else lo = mid;
+    }
+    return hi;
+  }
+  function homography(p0, w, h) {
+    const p = { ...DEF, ...(p0 || {}) };
+    const hm = rawHomography(p, w, h);
+    const shapeIdentity = p.vertical === 0 && p.horizontal === 0 && p.aspect === 0 && p.x_offset === 0 && p.y_offset === 0;
+    if (!p.constrain || shapeIdentity) return hm;
+    const z = constrainZoom(hm, w, h), cx = w / 2, cy = h / 2;
+    return mul([[z, 0, cx - z * cx], [0, z, cy - z * cy], [0, 0, 1]], hm);
+  }
+  function orientToSource(W, H, OW, rot, flip) {
+    const f = flip ? [[-1, 0, OW], [0, 1, 0], [0, 0, 1]] : [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    const r = rot === 1 ? [[0, 1, 0], [-1, 0, H], [0, 0, 1]]
+      : rot === 2 ? [[-1, 0, W], [0, -1, H], [0, 0, 1]]
+        : rot === 3 ? [[0, -1, W], [1, 0, 0], [0, 0, 1]] : [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    return mul(r, f);
+  }
+  // Ma trận đầu ra -> nguồn cho ảnh W×H và tham số hình học g (crop có thể thay bằng { x, y }).
+  function matrix(W, H, g, crop) {
+    const rot = (g.rotate90 || 0) % 4, odd = rot % 2 === 1;
+    const OW = odd ? H : W, OH = odd ? W : H, cx = OW / 2, cy = OH / 2;
+    const t = ((g.angle || 0) * Math.PI) / 180, sn = Math.sin(t), cs = Math.cos(t);
+    const cr = translate(crop.x * OW, crop.y * OH);
+    const ro = [[cs, sn, cx - cs * cx - sn * cy], [-sn, cs, cy + sn * cx - cs * cy], [0, 0, 1]];
+    const persp = inv(homography(g.perspective, OW, OH));
+    return mul(orientToSource(W, H, OW, rot, !!g.flip_h), mul(persp, mul(ro, cr)));
+  }
+  return { matrix, inv, project, homography };
+})();
+
 function geom() {
   const g = state.params.geometry || GEOMETRY_DEFAULT;
   const W = state.info.width, H = state.info.height;
   const odd = (g.rotate90 % 2) === 1;
   const OW = odd ? H : W, OH = odd ? W : H;
-  const t = ((g.angle || 0) * Math.PI) / 180;
   const crop = state.cropMode ? { x: 0, y: 0 } : g.crop;
-  return { W, H, OW, OH, rot: g.rotate90 % 4, flip: !!g.flip_h, cos: Math.cos(t), sin: Math.sin(t),
-    cx: OW / 2, cy: OH / 2, cropX: crop.x * OW, cropY: crop.y * OH, L: Math.max(W, H) };
+  const M = Geo.matrix(W, H, g, crop);
+  return { W, H, OW, OH, M, Minv: Geo.inv(M), L: Math.max(W, H) };
 }
 
-function toSource(m, u, v) {
-  const px = u + m.cropX - m.cx, py = v + m.cropY - m.cy;
-  let x = m.cos * px + m.sin * py + m.cx;
-  const y = -m.sin * px + m.cos * py + m.cy;
-  if (m.flip) x = m.OW - x;
-  switch (m.rot) {
-    case 1: return [y, m.H - x];
-    case 2: return [m.W - x, m.H - y];
-    case 3: return [m.W - y, x];
-    default: return [x, y];
-  }
-}
-
-function fromSource(m, sx, sy) {
-  let x, y;
-  switch (m.rot) {
-    case 1: x = m.H - sy; y = sx; break;
-    case 2: x = m.W - sx; y = m.H - sy; break;
-    case 3: x = sy; y = m.W - sx; break;
-    default: x = sx; y = sy;
-  }
-  if (m.flip) x = m.OW - x;
-  const dx = x - m.cx, dy = y - m.cy;
-  const px = m.cos * dx - m.sin * dy, py = m.sin * dx + m.cos * dy;
-  return [px - m.cropX + m.cx, py - m.cropY + m.cy];
-}
+function toSource(m, u, v) { return Geo.project(m.M, u, v); }
+function fromSource(m, sx, sy) { return Geo.project(m.Minv, sx, sy); }
 
 // Màn hình (toạ độ trong #viewer) <-> điểm ảnh nguồn.
 function screenToSrc(m, X, Y) { return toSource(m, (X - view.tx) / view.scale, (Y - view.ty) / view.scale); }

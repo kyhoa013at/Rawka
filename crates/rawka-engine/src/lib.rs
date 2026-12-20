@@ -10,6 +10,7 @@ pub mod auto;
 pub mod catalog;
 pub mod colormatch;
 pub mod dcp;
+pub mod defringe;
 pub mod denoise;
 pub mod effects;
 pub mod exif;
@@ -27,6 +28,7 @@ pub mod presets;
 pub mod render;
 pub mod sharpen;
 mod tiff;
+pub mod upright;
 pub mod vcopy;
 pub mod xmp;
 
@@ -297,6 +299,8 @@ fn base_key(p: &EditParams) -> String {
         p.lens_distortion,
         p.lens_tca,
         p.lens_vignetting,
+        &p.lens_manual,
+        &p.defringe,
         p.nr_luma,
         p.nr_chroma,
         (p.sharpen, p.sharpen_radius, p.sharpen_masking),
@@ -719,6 +723,19 @@ impl Engine {
         Ok(out)
     }
 
+    /// Upright tự động: trả về tham số mới (góc xoay + phối cảnh) cho ảnh đang mở.
+    pub fn auto_upright(&mut self, params: &EditParams, mode: upright::UprightMode) -> Result<EditParams> {
+        let p = params.sanitized();
+        self.ensure_decoded(&p)?;
+        let s = self.session.as_ref().ok_or(EngineError::NoImage)?;
+        let t0 = std::time::Instant::now();
+        let segs = upright::detect_segments(&s.preview, s.preview_factor);
+        let out = upright::solve(&segs, s.full.width, s.full.height, &p, mode)
+            .ok_or_else(|| EngineError::Invalid("không tìm thấy đủ đường thẳng trong ảnh".into()))?;
+        log::info!("upright ({mode:?}): {} đoạn, {} ms", segs.len(), t0.elapsed().as_millis());
+        Ok(out)
+    }
+
     pub fn profiles(&self) -> Vec<dcp::ProfileInfo> {
         self.session.as_ref().map(|s| dcp::profiles_for(&s.meta.make, &s.meta.model)).unwrap_or_default()
     }
@@ -936,7 +953,11 @@ mod tests {
         r.paint(&stroke);
         let rasters = vec![None, None, Some(Arc::new(r))];
         // Ảnh xem trước bằng nửa ảnh nguồn, có xoay 90°.
-        let geom = params::Geometry { rotate90: 1, ..Default::default() };
+        let geom = params::Geometry {
+            rotate90: 1,
+            perspective: params::Perspective { vertical: -40.0, horizontal: 20.0, ..Default::default() },
+            ..Default::default()
+        };
         let gm = geometry::GeomMap::new(w * 2, h * 2, &geom);
         let map = PixelMap::for_region(&gm, 0.0, 0.0, 0.5);
         gpu.load(&data, h, w).unwrap();

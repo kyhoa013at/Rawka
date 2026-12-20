@@ -158,6 +158,10 @@ pub struct EditParams {
     pub lens_distortion: bool,
     pub lens_tca: bool,
     pub lens_vignetting: bool,
+    /// Chỉnh ống kính bằng tay (khi không có hồ sơ, hoặc thêm vào hồ sơ).
+    pub lens_manual: LensManual,
+    /// Khử viền tím / viền lục (quang sai màu dọc) quanh cạnh tương phản cao.
+    pub defringe: Defringe,
     /// Cắt, xoay, lật.
     pub geometry: Geometry,
     /// Giảm nhiễu độ sáng (0..100).
@@ -206,6 +210,8 @@ impl Default for EditParams {
             lens_distortion: true,
             lens_tca: true,
             lens_vignetting: true,
+            lens_manual: LensManual::default(),
+            defringe: Defringe::default(),
             geometry: Geometry::default(),
             nr_luma: 0.0,
             nr_chroma: 25.0,
@@ -387,6 +393,79 @@ impl Grain {
     }
 }
 
+/// Chỉnh ống kính bằng tay.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LensManual {
+    /// -100..+100: dương = sửa méo thùng (đường thẳng cong ra), âm = sửa méo gối.
+    pub distortion: f32,
+    /// -100..+100: dương = làm sáng góc (bù tối góc của ống kính), âm = tối thêm.
+    pub vignetting: f32,
+    /// 0..100: bán kính bắt đầu bù tối góc.
+    pub vignetting_midpoint: f32,
+}
+
+impl Default for LensManual {
+    fn default() -> Self {
+        LensManual { distortion: 0.0, vignetting: 0.0, vignetting_midpoint: 50.0 }
+    }
+}
+
+impl LensManual {
+    fn sanitized(self) -> Self {
+        let f = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        LensManual {
+            distortion: f(self.distortion, -100.0, 100.0, 0.0),
+            vignetting: f(self.vignetting, -100.0, 100.0, 0.0),
+            vignetting_midpoint: f(self.vignetting_midpoint, 0.0, 100.0, 50.0),
+        }
+    }
+}
+
+/// Khử viền màu. Sắc độ theo góc Oklch (độ): viền tím thường 280–340, viền lục 110–170.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Defringe {
+    /// 0..100
+    pub purple_amount: f32,
+    pub purple_hue_lo: f32,
+    pub purple_hue_hi: f32,
+    /// 0..100
+    pub green_amount: f32,
+    pub green_hue_lo: f32,
+    pub green_hue_hi: f32,
+}
+
+impl Default for Defringe {
+    fn default() -> Self {
+        Defringe {
+            purple_amount: 0.0,
+            purple_hue_lo: 280.0,
+            purple_hue_hi: 340.0,
+            green_amount: 0.0,
+            green_hue_lo: 110.0,
+            green_hue_hi: 170.0,
+        }
+    }
+}
+
+impl Defringe {
+    fn sanitized(self) -> Self {
+        let a = |v: f32| if v.is_finite() { v.clamp(0.0, 100.0) } else { 0.0 };
+        let h = |v: f32, d: f32| if v.is_finite() { v.clamp(0.0, 360.0) } else { d };
+        let (plo, phi) = (h(self.purple_hue_lo, 280.0), h(self.purple_hue_hi, 340.0));
+        let (glo, ghi) = (h(self.green_hue_lo, 110.0), h(self.green_hue_hi, 170.0));
+        Defringe {
+            purple_amount: a(self.purple_amount),
+            purple_hue_lo: plo.min(phi),
+            purple_hue_hi: plo.max(phi),
+            green_amount: a(self.green_amount),
+            green_hue_lo: glo.min(ghi),
+            green_hue_hi: glo.max(ghi),
+        }
+    }
+}
+
 /// Lượng làm nét mặc định cho ảnh mới (giống mặc định của các trình RAW khác).
 pub const SHARPEN_DEFAULT: f32 = 40.0;
 
@@ -443,6 +522,56 @@ pub struct Geometry {
     pub flip_h: bool,
     pub angle: f32,
     pub crop: CropRect,
+    /// Chỉnh phối cảnh (Upright / Transform).
+    pub perspective: Perspective,
+}
+
+/// Chỉnh phối cảnh, áp sau xoay 90°/lật và trước xoay tinh, cắt (xem `geometry`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Perspective {
+    /// -100..+100: nghiêng quanh trục ngang (âm = mở rộng phần trên, sửa nhà bị chụm đầu).
+    pub vertical: f32,
+    /// -100..+100: nghiêng quanh trục đứng.
+    pub horizontal: f32,
+    /// -100..+100: kéo giãn ngang (+) / dọc (−).
+    pub aspect: f32,
+    /// 50..150 (%)
+    pub scale: f32,
+    /// -100..+100: dời ngang / dọc (±25% khung).
+    pub x_offset: f32,
+    pub y_offset: f32,
+    /// Giữ trong ảnh: tự phóng để không lộ góc trống.
+    pub constrain: bool,
+}
+
+impl Default for Perspective {
+    fn default() -> Self {
+        Perspective {
+            vertical: 0.0,
+            horizontal: 0.0,
+            aspect: 0.0,
+            scale: 100.0,
+            x_offset: 0.0,
+            y_offset: 0.0,
+            constrain: true,
+        }
+    }
+}
+
+impl Perspective {
+    pub fn sanitized(self) -> Self {
+        let f = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        Perspective {
+            vertical: f(self.vertical, -100.0, 100.0, 0.0),
+            horizontal: f(self.horizontal, -100.0, 100.0, 0.0),
+            aspect: f(self.aspect, -100.0, 100.0, 0.0),
+            scale: f(self.scale, 50.0, 150.0, 100.0),
+            x_offset: f(self.x_offset, -100.0, 100.0, 0.0),
+            y_offset: f(self.y_offset, -100.0, 100.0, 0.0),
+            constrain: self.constrain,
+        }
+    }
 }
 
 impl Geometry {
@@ -461,6 +590,7 @@ impl Geometry {
         c.h = f(c.h, 0.01, 1.0, 1.0);
         c.x = f(c.x, 0.0, 1.0 - c.w, 0.0);
         c.y = f(c.y, 0.0, 1.0 - c.h, 0.0);
+        self.perspective = self.perspective.sanitized();
         self
     }
 
@@ -512,6 +642,8 @@ impl EditParams {
         s.nr_luma = c(s.nr_luma, 0.0, 100.0);
         s.nr_chroma = c(s.nr_chroma, 0.0, 100.0);
         s.geometry = s.geometry.sanitized();
+        s.lens_manual = s.lens_manual.sanitized();
+        s.defringe = s.defringe.sanitized();
         s.masks.truncate(MAX_MASKS);
         s.masks = std::mem::take(&mut s.masks).into_iter().map(Mask::into_sanitized).collect();
         s

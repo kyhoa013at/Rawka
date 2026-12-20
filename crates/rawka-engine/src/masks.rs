@@ -828,30 +828,25 @@ pub fn display_adjust(d: [f32; 3], disp: [f32; 4]) -> [f32; 3] {
     d
 }
 
-/// Ánh xạ affine từ điểm ảnh (i, j) của bộ đệm đang kết xuất sang điểm ảnh nguồn:
-/// (sx, sy) = p0 + i·di + j·dj, trong đó (i, j) là chỉ số nguyên (tâm điểm ảnh đã tính sẵn trong p0).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+/// Ánh xạ điểm ảnh kết quả (i, j) -> toạ độ nguồn: phép chiếu 3×3 (hình học có chỉnh phối cảnh
+/// không còn là affine).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PixelMap {
-    pub p0: [f64; 2],
-    pub di: [f64; 2],
-    pub dj: [f64; 2],
+    pub m: [[f64; 3]; 3],
 }
 
 impl PixelMap {
     /// Cho vùng đầu ra bắt đầu tại (x, y) (điểm ảnh gốc của ảnh đầu ra) với mật độ `scale`.
     pub fn for_region(gm: &crate::geometry::GeomMap, x: f64, y: f64, scale: f64) -> PixelMap {
-        let u0 = x + 0.5 / scale;
-        let v0 = y + 0.5 / scale;
-        let a = gm.to_source(u0, v0);
-        let b = gm.to_source(u0 + 1.0 / scale, v0);
-        let c = gm.to_source(u0, v0 + 1.0 / scale);
-        PixelMap { p0: [a.0, a.1], di: [b.0 - a.0, b.1 - a.1], dj: [c.0 - a.0, c.1 - a.1] }
+        let k = 1.0 / scale;
+        let t = [[k, 0.0, x + 0.5 * k], [0.0, k, y + 0.5 * k], [0.0, 0.0, 1.0]];
+        PixelMap { m: crate::geometry::mat_mul(&gm.matrix(), &t) }
     }
 
     #[inline]
     pub fn at(&self, i: usize, j: usize) -> (f32, f32) {
-        let (i, j) = (i as f64, j as f64);
-        ((self.p0[0] + i * self.di[0] + j * self.dj[0]) as f32, (self.p0[1] + i * self.di[1] + j * self.dj[1]) as f32)
+        let (x, y) = crate::geometry::project(&self.m, i as f64, j as f64);
+        (x as f32, y as f32)
     }
 }
 

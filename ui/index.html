@@ -318,6 +318,33 @@
           <label class="check"><input type="checkbox" id="lens-vignetting" /> Tối góc</label>
         </div>
         <div id="lens-status" class="hint"></div>
+        <div class="group-label">Chỉnh tay</div>
+        <div class="slider compact" data-key="lens_manual.distortion" data-min="-100" data-max="100" data-step="1" data-label="Méo hình" data-history="Méo hình (tay)" title="Dương: sửa méo thùng (đường thẳng cong ra ngoài); âm: sửa méo gối"></div>
+        <div class="slider compact" data-key="lens_manual.vignetting" data-min="-100" data-max="100" data-step="1" data-label="Tối góc" data-history="Bù tối góc (tay)" title="Dương: làm sáng góc để bù tối góc của ống kính"></div>
+        <div class="slider compact" data-key="lens_manual.vignetting_midpoint" data-min="0" data-max="100" data-step="1" data-label="Điểm giữa" data-history="Bù tối góc: điểm giữa"></div>
+        <div class="group-label">Khử viền màu</div>
+        <div class="slider compact grad" data-key="defringe.purple_amount" data-min="0" data-max="100" data-step="1" data-label="Viền tím" data-history="Khử viền tím" style="--track: linear-gradient(90deg, #555, #a050e0)" title="Giảm viền tím quanh cạnh tương phản cao (cành cây trên nền trời, đèn)"></div>
+        <div class="slider compact" data-key="defringe.purple_hue_lo" data-min="200" data-max="360" data-step="1" data-label="Sắc tím từ" data-unit="°" data-history="Khử viền tím: sắc từ"></div>
+        <div class="slider compact" data-key="defringe.purple_hue_hi" data-min="200" data-max="360" data-step="1" data-label="đến" data-unit="°" data-history="Khử viền tím: sắc đến"></div>
+        <div class="slider compact grad" data-key="defringe.green_amount" data-min="0" data-max="100" data-step="1" data-label="Viền lục" data-history="Khử viền lục" style="--track: linear-gradient(90deg, #555, #40c060)"></div>
+        <div class="slider compact" data-key="defringe.green_hue_lo" data-min="60" data-max="220" data-step="1" data-label="Sắc lục từ" data-unit="°" data-history="Khử viền lục: sắc từ"></div>
+        <div class="slider compact" data-key="defringe.green_hue_hi" data-min="60" data-max="220" data-step="1" data-label="đến" data-unit="°" data-history="Khử viền lục: sắc đến"></div>
+      </section>
+      <section class="card" id="upright-card">
+        <h3>Phối cảnh (Upright) <button id="upright-reset" class="link">Đặt lại</button></h3>
+        <div class="row-buttons upright-modes">
+          <button data-upright="auto" title="Cân bằng giữa thẳng và giữ dáng ảnh">Tự động</button>
+          <button data-upright="level" title="Chỉ xoay cho thẳng (đường chân trời)">Cân bằng</button>
+          <button data-upright="vertical" title="Xoay và dựng đường dọc (nhà cao tầng)">Dọc</button>
+          <button data-upright="full" title="Xoay, dựng đường dọc và làm song song đường ngang">Đầy đủ</button>
+        </div>
+        <div class="slider" data-key="geometry.perspective.vertical" data-min="-100" data-max="100" data-step="0.5" data-label="Dọc" data-history="Phối cảnh dọc" title="Âm: mở rộng phần trên (nhà bị chụm đầu khi chụp ngước lên)"></div>
+        <div class="slider" data-key="geometry.perspective.horizontal" data-min="-100" data-max="100" data-step="0.5" data-label="Ngang" data-history="Phối cảnh ngang"></div>
+        <div class="slider compact" data-key="geometry.perspective.aspect" data-min="-100" data-max="100" data-step="1" data-label="Tỉ lệ khung" data-history="Phối cảnh: tỉ lệ khung"></div>
+        <div class="slider compact" data-key="geometry.perspective.scale" data-min="50" data-max="150" data-step="1" data-label="Phóng" data-unit="%" data-history="Phối cảnh: phóng"></div>
+        <div class="slider compact" data-key="geometry.perspective.x_offset" data-min="-100" data-max="100" data-step="1" data-label="Dời ngang" data-history="Phối cảnh: dời ngang"></div>
+        <div class="slider compact" data-key="geometry.perspective.y_offset" data-min="-100" data-max="100" data-step="1" data-label="Dời dọc" data-history="Phối cảnh: dời dọc"></div>
+        <label class="check" title="Tự phóng để không lộ góc trống sau khi chỉnh phối cảnh"><input type="checkbox" id="persp-constrain" /> Giữ trong ảnh</label>
       </section>
       <section class="card">
         <h3>Chi tiết</h3>

@@ -46,10 +46,11 @@ struct Params {
     grade: array<vec4<f32>, 5>,
     // Hiệu ứng (khớp effects.rs): 0 vig, 1 vig2, 2 grain, 3 out, 4 map
     fx: array<vec4<f32>, 5>,
-    // Ánh xạ điểm ảnh (i, j) -> điểm ảnh nguồn: aff0 = (p0.x, p0.y, di.x, di.y),
-    // aff1 = (dj.x, dj.y, rộng nguồn, cao nguồn)
-    aff0: vec4<f32>,
-    aff1: vec4<f32>,
+    // Ánh xạ điểm ảnh (i, j) -> điểm ảnh nguồn: phép chiếu 3×3, mỗi hàng một vec4
+    // (map0.w = rộng nguồn, map1.w = cao nguồn)
+    map0: vec4<f32>,
+    map1: vec4<f32>,
+    map2: vec4<f32>,
     // x = chiều rộng ảnh, y = số mặt nạ, z = mặt nạ tô lớp phủ + 1 (0 = không), w = không dùng
     ldims: vec4<u32>,
     masks: array<LocalMask, 8>,
@@ -261,12 +262,12 @@ fn mask_weight(m: LocalMask, sx: f32, sy: f32, lum: f32) -> f32 {
     }
     if ((f & FLAG_RASTER_ABS) != 0u) {
         if ((f & FLAG_RASTER) != 0u) {
-            w = raster_sample(m, sx / params.aff1.z, sy / params.aff1.w);
+            w = raster_sample(m, sx / params.map0.w, sy / params.map1.w);
         } else {
             w = 0.0;
         }
     } else if ((f & FLAG_RASTER) != 0u) {
-        w += raster_sample(m, sx / params.aff1.z, sy / params.aff1.w);
+        w += raster_sample(m, sx / params.map0.w, sy / params.map1.w);
     }
     w = clamp(w, 0.0, 1.0);
     if ((f & FLAG_RANGE) != 0u) {
@@ -390,8 +391,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (nm > 0u) {
         let px = f32(idx % params.ldims.x);
         let py = f32(idx / params.ldims.x);
-        let sx = params.aff0.x + px * params.aff0.z + py * params.aff1.x;
-        let sy = params.aff0.y + px * params.aff0.w + py * params.aff1.y;
+        let pv = vec3<f32>(px, py, 1.0);
+        let hw = dot(params.map2.xyz, pv);
+        let sx = dot(params.map0.xyz, pv) / hw;
+        let sy = dot(params.map1.xyz, pv) / hw;
         let lum = pow(tone(dot(LUMA, m)), 1.0 / PERCEPTUAL_GAMMA);
         for (var k = 0u; k < nm; k++) {
             w[k] = mask_weight(params.masks[k], sx, sy, lum);

@@ -31,8 +31,9 @@ struct Uniforms {
     grade: [[f32; 4]; 5],
     // Hiệu ứng (effects::Effects): vig, vig2, grain, out, map
     fx: [[f32; 4]; 5],
-    aff0: [f32; 4],
-    aff1: [f32; 4],
+    map0: [f32; 4],
+    map1: [f32; 4],
+    map2: [f32; 4],
     ldims: [u32; 4],
     masks: [MaskU; MAX_MASKS],
 }
@@ -312,14 +313,21 @@ impl GpuDevelop {
             color: [0.0; 4],
             grade: [[0.0; 4]; 5],
             fx: [[0.0; 4]; 5],
-            aff0: [0.0; 4],
-            aff1: [0.0, 0.0, 1.0, 1.0],
+            map0: [0.0, 0.0, 0.0, 1.0],
+            map1: [0.0, 0.0, 0.0, 1.0],
+            map2: [0.0, 0.0, 1.0, 0.0],
             ldims: [l.width, 0, 0, 0],
             masks: [MaskU::zeroed(); MAX_MASKS],
         };
         if let Some((loc, map)) = loc.filter(|(l, _)| !l.is_empty()) {
-            u.aff0 = [map.p0[0] as f32, map.p0[1] as f32, map.di[0] as f32, map.di[1] as f32];
-            u.aff1 = [map.dj[0] as f32, map.dj[1] as f32, loc.src_w, loc.src_h];
+            // Chuẩn hoá để hàng cuối có hệ số tự do = 1 (giữ độ chính xác f32).
+            let m = map.m;
+            let k = if m[2][2].abs() > 1e-12 { 1.0 / m[2][2] } else { 1.0 };
+            let r = |i: usize| [(m[i][0] * k) as f32, (m[i][1] * k) as f32, (m[i][2] * k) as f32];
+            let (r0, r1, r2) = (r(0), r(1), r(2));
+            u.map0 = [r0[0], r0[1], r0[2], loc.src_w];
+            u.map1 = [r1[0], r1[1], r1[2], loc.src_h];
+            u.map2 = [r2[0], r2[1], r2[2], 0.0];
             let n = loc.masks.len().min(MAX_MASKS);
             u.ldims[1] = n as u32;
             u.ldims[2] = loc.overlay.map_or(0, |k| k as u32 + 1);

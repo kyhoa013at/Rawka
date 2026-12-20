@@ -44,7 +44,12 @@ const DEFAULTS = Object.freeze({
   lens_correction: false,
   // Cắt/xoay, ống kính, chi tiết (giảm nhiễu, demosaic).
   lens_distortion: true, lens_tca: true, lens_vignetting: true,
-  geometry: { rotate90: 0, flip_h: false, angle: 0, crop: { x: 0, y: 0, w: 1, h: 1 } },
+  lens_manual: { distortion: 0, vignetting: 0, vignetting_midpoint: 50 },
+  defringe: { purple_amount: 0, purple_hue_lo: 280, purple_hue_hi: 340, green_amount: 0, green_hue_lo: 110, green_hue_hi: 170 },
+  geometry: {
+    rotate90: 0, flip_h: false, angle: 0, crop: { x: 0, y: 0, w: 1, h: 1 },
+    perspective: { vertical: 0, horizontal: 0, aspect: 0, scale: 100, x_offset: 0, y_offset: 0, constrain: true },
+  },
   nr_luma: 0, nr_chroma: 25, demosaic: 'rcd', highlight_reconstruction: true, profile: '',
   // Mặt nạ chỉnh cục bộ (xem masks.js).
   masks: [],
@@ -1229,7 +1234,7 @@ function renderHistory() {
 const GROUPS = {
   wb: ['temperature', 'tint'],
   detail: ['nr_luma', 'nr_chroma', 'demosaic', 'highlight_reconstruction', 'sharpen', 'sharpen_radius', 'sharpen_masking'],
-  lens: ['lens_correction', 'lens_distortion', 'lens_tca', 'lens_vignetting'],
+  lens: ['lens_correction', 'lens_distortion', 'lens_tca', 'lens_vignetting', 'lens_manual', 'defringe'],
   effects: ['vignette', 'grain'],
   geometry: ['geometry'],
   // Mặt nạ gắn với từng ảnh: không lưu vào preset.
@@ -1443,6 +1448,7 @@ function syncDetailControls() {
   $('lens-tca').checked = !!p.lens_tca;
   $('lens-vignetting').checked = !!p.lens_vignetting;
   for (const id of ['lens-distortion', 'lens-tca', 'lens-vignetting']) $(id).disabled = !p.lens_correction || $('lens').disabled;
+  $('persp-constrain').checked = !(p.geometry && p.geometry.perspective && p.geometry.perspective.constrain === false);
   $('demosaic').value = p.demosaic || 'rcd';
   $('highlight-reconstruction').checked = !!p.highlight_reconstruction;
   syncProfileSelect();
@@ -1691,6 +1697,37 @@ $('btn-reset').onclick = () => {
   requestRender();
   commit('Đặt lại tất cả');
 };
+// ---------- Phối cảnh (Upright) ----------
+const UPRIGHT_NAMES = { auto: 'Tự động', level: 'Cân bằng', vertical: 'Dọc', full: 'Đầy đủ' };
+let uprightBusy = false;
+for (const b of document.querySelectorAll('[data-upright]')) {
+  b.onclick = async () => {
+    if (!state.info || uprightBusy) return;
+    uprightBusy = true;
+    const path = state.info.path, mode = b.dataset.upright;
+    $('status-render').textContent = 'Đang tìm đường thẳng…';
+    try {
+      const r = await invoke('auto_upright', { params: state.params, mode });
+      if (!state.info || state.info.path !== path) return;
+      changeGeometry(`Upright: ${UPRIGHT_NAMES[mode]}`, (g) => {
+        g.angle = r.geometry.angle;
+        g.perspective = { ...r.geometry.perspective };
+      });
+      $('status-render').textContent = '';
+    } catch (e) {
+      showError('Không chỉnh phối cảnh tự động được', e);
+    } finally {
+      uprightBusy = false;
+    }
+  };
+}
+$('upright-reset').onclick = () => changeGeometry('Đặt lại phối cảnh', (g) => {
+  g.perspective = clone(GEOMETRY_DEFAULT.perspective);
+});
+$('persp-constrain').onchange = (e) => changeGeometry(e.target.checked ? 'Giữ trong ảnh' : 'Bỏ giữ trong ảnh', (g) => {
+  g.perspective = { ...(g.perspective || GEOMETRY_DEFAULT.perspective), constrain: e.target.checked };
+});
+
 $('effects-reset').onclick = () => {
   if (!state.info) return;
   state.params = { ...state.params, vignette: clone(DEFAULTS.vignette), grain: clone(DEFAULTS.grain) };
