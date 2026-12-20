@@ -83,6 +83,10 @@
     <section class="viewer" id="viewer">
       <canvas id="canvas"></canvas>
       <canvas id="detail"></canvas>
+      <div id="cmp-pane" class="cmp-pane hidden"><canvas id="cmp-canvas"></canvas></div>
+      <div id="cmp-divider" class="cmp-divider hidden"><span></span></div>
+      <span id="cmp-label-before" class="cmp-label hidden">Trước</span>
+      <span id="cmp-label-after" class="cmp-label after hidden">Sau</span>
       <div id="crop-box" class="crop-box hidden">
         <div class="thirds"></div>
         <span class="h nw" data-h="nw"></span><span class="h n" data-h="n"></span><span class="h ne" data-h="ne"></span>
@@ -103,6 +107,7 @@
         <button id="btn-crop" title="Cắt &amp; xoay (phím R)">Cắt</button>
         <button id="btn-spot" title="Xoá vết (phím Q)">Xoá vết</button>
         <button id="btn-before" title="Giữ để xem ảnh gốc (phím \)">Trước / Sau</button>
+        <button id="btn-compare" title="So sánh trước/sau: chia đôi, cạnh nhau (phím Y)">So sánh</button>
       </div>
     </section>
 

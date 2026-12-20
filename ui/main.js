@@ -141,6 +141,8 @@ const state = {
   info: null,
   params: { ...DEFAULTS },
   showBefore: false,
+  compare: 'off', // 'off' | 'split' (chia đôi) | 'side' (cạnh nhau)
+  split: 0.5,     // vị trí vạch chia (tỉ lệ bề rộng vùng xem)
   rendering: false,
   dirty: false,
   history: [],
@@ -382,6 +384,7 @@ async function render() {
     // nên chạy nó sau mỗi khung sẽ làm khung xem trước kế tiếp phải chờ (giật khi phóng to).
     hideDetail();
     scheduleDetail(DETAIL_IDLE_MS);
+    if (state.compare !== 'off') renderBefore();
   } catch (e) {
     showError('Lỗi xem trước', e);
   } finally {
@@ -811,10 +814,17 @@ function renderParams() {
   return p;
 }
 
-function fitScale() {
+// Chế độ cạnh nhau: ảnh "sau" nằm ở nửa phải; view.tx vẫn tính theo toàn vùng xem.
+const sideBySide = () => state.compare === 'side' && !!state.info;
+function viewArea() {
   const r = viewer.getBoundingClientRect();
+  return sideBySide() ? { x: r.width / 2, w: r.width / 2, h: r.height } : { x: 0, w: r.width, h: r.height };
+}
+
+function fitScale() {
+  const a = viewArea();
   if (!view.outW || !view.outH) return 1;
-  return Math.min((r.width - 2 * MARGIN) / view.outW, (r.height - 2 * MARGIN) / view.outH);
+  return Math.min((a.w - 2 * MARGIN) / view.outW, (a.h - 2 * MARGIN) / view.outH);
 }
 
 function applyView() {
@@ -831,13 +841,14 @@ function applyView() {
   if (state.cropMode) placeCropBox();
   if (typeof drawMaskOverlay === 'function') drawMaskOverlay();
   if (typeof drawSpots === 'function') drawSpots();
+  placeCompare();
 }
 
 function fitView() {
-  const r = viewer.getBoundingClientRect();
+  const a = viewArea();
   view.scale = Math.max(0.005, fitScale());
-  view.tx = (r.width - view.outW * view.scale) / 2;
-  view.ty = (r.height - view.outH * view.scale) / 2;
+  view.tx = a.x + (a.w - view.outW * view.scale) / 2;
+  view.ty = (a.h - view.outH * view.scale) / 2;
   view.fit = true;
   view.needsFit = false;
   applyView();
@@ -846,11 +857,11 @@ function fitView() {
 
 // Không cho ảnh trôi hẳn ra ngoài: luôn giữ lại ít nhất 1/4 vùng xem.
 function clampPan() {
-  const r = viewer.getBoundingClientRect();
+  const a = viewArea();
   const w = view.outW * view.scale, h = view.outH * view.scale;
-  const keepX = Math.min(w, r.width / 4), keepY = Math.min(h, r.height / 4);
-  view.tx = Math.min(r.width - keepX, Math.max(keepX - w, view.tx));
-  view.ty = Math.min(r.height - keepY, Math.max(keepY - h, view.ty));
+  const keepX = Math.min(w, a.w / 4), keepY = Math.min(h, a.h / 4);
+  view.tx = Math.min(a.x + a.w - keepX, Math.max(a.x + keepX - w, view.tx));
+  view.ty = Math.min(a.h - keepY, Math.max(keepY - h, view.ty));
 }
 
 // Zoom quanh điểm (mx, my) tính theo toạ độ trong #viewer.
@@ -868,8 +879,8 @@ function zoomAt(newScale, mx, my) {
 }
 
 function zoomCenter(newScale) {
-  const r = viewer.getBoundingClientRect();
-  zoomAt(newScale, r.width / 2, r.height / 2);
+  const a = viewArea();
+  zoomAt(newScale, a.x + a.w / 2, a.h / 2);
 }
 const zoom100 = () => 1 / dpr();
 
@@ -947,18 +958,22 @@ viewer.addEventListener('wheel', (e) => {
   e.preventDefault();
   const r = viewer.getBoundingClientRect();
   const speed = e.ctrlKey ? 0.01 : 0.0015;
-  zoomAt(view.scale * Math.exp(-e.deltaY * speed), e.clientX - r.left, e.clientY - r.top);
+  let mx = e.clientX - r.left;
+  if (sideBySide() && mx < r.width / 2) mx += r.width / 2;
+  zoomAt(view.scale * Math.exp(-e.deltaY * speed), mx, e.clientY - r.top);
 }, { passive: false });
 
 // Kéo để di chuyển (trên ảnh xem trước hoặc lớp chi tiết).
 let drag = null;
-for (const el of [canvas, detail]) {
+const cmpPane = $('cmp-pane'), cmpCanvas = $('cmp-canvas');
+for (const el of [canvas, detail, cmpPane]) {
   el.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     drag = { x: e.clientX, y: e.clientY, tx: view.tx, ty: view.ty, el };
     el.setPointerCapture(e.pointerId);
     canvas.classList.add('dragging');
     detail.classList.add('dragging');
+    cmpPane.classList.add('dragging');
   });
   el.addEventListener('pointermove', (e) => {
     if (!drag) return;
@@ -973,6 +988,7 @@ for (const el of [canvas, detail]) {
     drag = null;
     canvas.classList.remove('dragging');
     detail.classList.remove('dragging');
+    cmpPane.classList.remove('dragging');
     scheduleDetail(0);
   };
   el.addEventListener('pointerup', endDrag);
@@ -981,8 +997,91 @@ for (const el of [canvas, detail]) {
   el.addEventListener('dblclick', (e) => {
     if (!view.fit) return fitView();
     const r = viewer.getBoundingClientRect();
-    zoomAt(zoom100(), e.clientX - r.left, e.clientY - r.top);
+    let mx = e.clientX - r.left;
+    if (sideBySide() && mx < r.width / 2) mx += r.width / 2;
+    zoomAt(zoom100(), mx, e.clientY - r.top);
   });
+}
+
+// ---------- So sánh trước/sau ----------
+// Ảnh "trước" (tham số mặc định, giữ hình học) kết xuất một lần vào #cmp-canvas, chỉ làm lại khi
+// hình học hoặc tuỳ chọn giải mã đổi. Hai ảnh dùng chung zoom/vị trí.
+const cmpCtx = cmpCanvas.getContext('2d');
+const cmp = { key: null, busy: false };
+const COMPARE_NAMES = { off: 'So sánh', split: 'Chia đôi', side: 'Cạnh nhau' };
+
+const beforeParams = () => ({ ...DEFAULTS, geometry: state.params.geometry, ...decodeParams() });
+
+function setCompare(mode) {
+  if (!state.info) mode = 'off';
+  if (mode !== 'off' && state.cropMode) setCropMode(false);
+  const wasSide = sideBySide();
+  state.compare = mode;
+  const btn = $('btn-compare');
+  btn.textContent = COMPARE_NAMES[mode];
+  btn.classList.toggle('active', mode !== 'off');
+  if (wasSide !== sideBySide()) fitView(); else applyView();
+  if (mode !== 'off') renderBefore();
+}
+
+async function renderBefore() {
+  if (state.compare === 'off' || !state.info || cmp.busy) return;
+  const p = beforeParams();
+  const key = JSON.stringify([state.info.path, p.geometry, decodeParams()]);
+  if (key === cmp.key) return;
+  cmp.busy = true;
+  try {
+    const buf = await invoke('render_preview', { params: p, overlay: null });
+    const dv = new DataView(buf);
+    const w = dv.getUint32(0, true), h = dv.getUint32(4, true);
+    cmpCanvas.width = w; cmpCanvas.height = h;
+    cmpCtx.putImageData(new ImageData(new Uint8ClampedArray(buf, 8, w * h * 4), w, h), 0, 0);
+    cmp.key = key;
+    placeCompare();
+  } catch (e) {
+    showError('Lỗi kết xuất ảnh trước', e);
+  } finally {
+    cmp.busy = false;
+  }
+  // Tham số đã đổi trong lúc chờ: làm lại cho đúng.
+  if (state.compare !== 'off') {
+    const again = JSON.stringify([state.info?.path, beforeParams().geometry, decodeParams()]) !== cmp.key;
+    if (again) renderBefore();
+  }
+}
+
+function placeCompare() {
+  const on = state.compare !== 'off' && !!state.info && !state.cropMode && !!cmp.key && !!cmpCanvas.width;
+  for (const id of ['cmp-pane', 'cmp-label-before', 'cmp-label-after']) $(id).classList.toggle('hidden', !on);
+  $('cmp-divider').classList.toggle('hidden', !on || state.compare !== 'split');
+  if (!on) return;
+  const r = viewer.getBoundingClientRect();
+  const side = state.compare === 'side';
+  const paneW = side ? r.width / 2 : Math.round(state.split * r.width);
+  cmpPane.style.width = `${paneW}px`;
+  cmpPane.classList.toggle('side', side);
+  const off = side ? r.width / 2 : 0;
+  const k = view.scale * view.outW / cmpCanvas.width;
+  cmpCanvas.style.transform = `translate(${view.tx - off}px, ${view.ty}px) scale(${k})`;
+  cmpCanvas.style.imageRendering = canvas.style.imageRendering;
+  $('cmp-divider').style.left = `${paneW}px`;
+  $('cmp-label-after').style.left = `${(side ? r.width / 2 : paneW) + 12}px`;
+}
+
+$('btn-compare').onclick = () => setCompare({ off: 'split', split: 'side', side: 'off' }[state.compare]);
+{
+  const div = $('cmp-divider');
+  let moving = false;
+  div.addEventListener('pointerdown', (e) => { moving = true; div.setPointerCapture(e.pointerId); e.preventDefault(); });
+  div.addEventListener('pointermove', (e) => {
+    if (!moving) return;
+    const r = viewer.getBoundingClientRect();
+    state.split = Math.min(0.98, Math.max(0.02, (e.clientX - r.left) / r.width));
+    placeCompare();
+  });
+  const end = () => { moving = false; };
+  div.addEventListener('pointerup', end);
+  div.addEventListener('pointercancel', end);
 }
 
 $('btn-fit').onclick = fitView;
@@ -1080,6 +1179,7 @@ function setCropMode(on) {
   cropBase = null;
   if (on && typeof selectMask === 'function') selectMask(-1);
   if (on && typeof setSpotTool === 'function') setSpotTool(false);
+  if (on && state.compare !== 'off') setCompare('off');
   cropBox.classList.toggle('hidden', !on);
   $('btn-crop').classList.toggle('active', on);
   $('btn-crop-done').classList.toggle('hidden', !on);
@@ -1773,6 +1873,7 @@ window.addEventListener('keydown', (e) => {
     if (e.key === '-') zoomCenter(view.scale / 1.25);
     if (e.key.toLowerCase() === 'z') (view.fit ? zoomCenter(zoom100()) : fitView());
     if (e.key.toLowerCase() === 'r') setCropMode(!state.cropMode);
+    if (e.key.toLowerCase() === 'y' && !textInput) setCompare({ off: 'split', split: 'side', side: 'off' }[state.compare]);
     if (state.cropMode && (e.key === 'Enter' || e.key === 'Escape')) setCropMode(false);
   }
   if (!textInput && state.info && (e.ctrlKey || e.metaKey)) {
