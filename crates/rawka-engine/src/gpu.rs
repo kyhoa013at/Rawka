@@ -28,6 +28,7 @@ struct Uniforms {
     m2_inv: [[f32; 4]; 3],
     bands: [[f32; 4]; 8],
     color: [f32; 4],
+    grade: [[f32; 4]; 5],
     aff0: [f32; 4],
     aff1: [f32; 4],
     ldims: [u32; 4],
@@ -307,6 +308,7 @@ impl GpuDevelop {
             m2_inv: [[0.0; 4]; 3],
             bands: [[0.0; 4]; 8],
             color: [0.0; 4],
+            grade: [[0.0; 4]; 5],
             aff0: [0.0; 4],
             aff1: [0.0, 0.0, 1.0, 1.0],
             ldims: [l.width, 0, 0, 0],
@@ -345,6 +347,7 @@ impl GpuDevelop {
             u.m2_inv = rows(&h.m2_inv);
             u.bands = h.bands;
             u.color = h.global;
+            u.grade = h.grade;
         }
         u.dims[3] = flags;
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));

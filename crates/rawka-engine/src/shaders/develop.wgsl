@@ -41,6 +41,9 @@ struct Params {
     bands: array<vec4<f32>, 8>,
     // x = bão hoà chung, y = vibrance (-1..1)
     color: vec4<f32>,
+    // Color Grading (khớp HslConstants::grade): 0..3 = (Δa, Δb, ΔL) vùng tối/trung tính/sáng/toàn ảnh,
+    // 4 = (tâm, nửa độ rộng, bật, -)
+    grade: array<vec4<f32>, 5>,
     // Ánh xạ điểm ảnh (i, j) -> điểm ảnh nguồn: aff0 = (p0.x, p0.y, di.x, di.y),
     // aff1 = (dj.x, dj.y, rộng nguồn, cao nguồn)
     aff0: vec4<f32>,
@@ -192,8 +195,24 @@ fn hsl(rgb: vec3<f32>) -> vec3<f32> {
     let a = (lab.y * cs - lab.z * sn) * sat;
     let b = (lab.y * sn + lab.z * cs) * sat;
     let g = global_color_scale(a, b, hue);
-    let lms = mrows(params.m2_inv, vec3<f32>(l, a * g, b * g));
+    let lab2 = grade(vec3<f32>(l, a * g, b * g));
+    let lms = mrows(params.m2_inv, lab2);
     return mrows(params.m1_inv, lms * lms * lms);
+}
+
+// Color Grading trên Oklab (khớp `grade` trong pipeline.rs).
+fn grade(lab: vec3<f32>) -> vec3<f32> {
+    let gc = params.grade[4];
+    if (gc.z == 0.0) {
+        return lab;
+    }
+    let l = lab.x;
+    let ws = 1.0 - smoothstep(gc.x - 0.18 - gc.y, gc.x - 0.18 + gc.y, l);
+    let wh = smoothstep(gc.x + 0.18 - gc.y, gc.x + 0.18 + gc.y, l);
+    let wm = max(1.0 - ws - wh, 0.0);
+    let k = clamp(l / 0.1, 0.0, 1.0);
+    let m = ws * params.grade[0].xyz + wm * params.grade[1].xyz + wh * params.grade[2].xyz + params.grade[3].xyz;
+    return vec3<f32>(l + m.z * k, lab.y + m.x * k, lab.z + m.y * k);
 }
 
 fn srgb_oetf(x: f32) -> f32 {

@@ -29,6 +29,14 @@ const DEFAULTS = Object.freeze({
   hsl: { hue: zeros8(), saturation: zeros8(), luminance: zeros8() },
   // Bão hoà chung, vibrance, giữ sắc độ khi nén tông (sidecar cũ: 0 = như trước).
   saturation: 0, vibrance: 0, hue_preserve: 100,
+  // Hiện diện, Color Grading, hiệu chỉnh màu máy (params.rs).
+  texture: 0, clarity: 0, dehaze: 0,
+  grading: {
+    shadows: { hue: 0, saturation: 0, luminance: 0 }, midtones: { hue: 0, saturation: 0, luminance: 0 },
+    highlights: { hue: 0, saturation: 0, luminance: 0 }, global: { hue: 0, saturation: 0, luminance: 0 },
+    blending: 50, balance: 0,
+  },
+  calibration: { shadow_tint: 0, red_hue: 0, red_saturation: 0, green_hue: 0, green_saturation: 0, blue_hue: 0, blue_saturation: 0 },
   // Làm nét (khớp params::SHARPEN_DEFAULT).
   sharpen: 40, sharpen_radius: 1, sharpen_masking: 0,
   lens_correction: false,
@@ -63,6 +71,9 @@ Object.assign(LABELS, {
   nr_luma: 'Giảm nhiễu', nr_chroma: 'Giảm nhiễu màu', demosaic: 'Demosaic',
   highlight_reconstruction: 'Khôi phục vùng cháy', profile: 'Hồ sơ màu',
   saturation: 'Bão hoà', vibrance: 'Vibrance', hue_preserve: 'Giữ sắc độ',
+  texture: 'Texture', clarity: 'Clarity', dehaze: 'Dehaze',
+  'grading.blending': 'Color Grading: hoà trộn', 'grading.balance': 'Color Grading: cân bằng',
+  'calibration.shadow_tint': 'Tint vùng tối',
   sharpen: 'Độ nét', sharpen_radius: 'Bán kính làm nét', sharpen_masking: 'Che mép',
   lens_distortion: 'Méo hình', lens_tca: 'Quang sai màu', lens_vignetting: 'Tối góc',
 });
@@ -324,6 +335,7 @@ function syncControls() {
   drawCurve();
   syncDetailControls();
   if (typeof syncMasks === 'function') syncMasks();
+  if (typeof syncGrading === 'function') syncGrading();
 }
 
 // ---------- Kết xuất xem trước ----------

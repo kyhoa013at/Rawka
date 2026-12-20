@@ -1,4 +1,4 @@
-//! Kết xuất tuyến tính theo vùng: giảm nhiễu -> làm nét -> sửa ống kính -> hình học (xoay/cắt)
+//! Kết xuất tuyến tính theo vùng: giảm nhiễu -> Dehaze/Clarity/Texture -> làm nét -> sửa ống kính -> hình học (xoay/cắt)
 //! -> lấy mẫu.
 //!
 //! Mọi đường kết xuất (ảnh xem trước, vùng 100%, xuất file theo dải) đều đi qua
@@ -8,6 +8,7 @@
 
 use crate::denoise::{self, NoiseSigma};
 use crate::geometry::GeomMap;
+use crate::localcontrast::LocalContrast;
 use crate::params::EditParams;
 use crate::sharpen::Sharpen;
 use crate::Result;
@@ -20,6 +21,9 @@ pub struct Level<'a> {
     /// Tỉ lệ kích thước gốc / kích thước mức này (1 = ảnh gốc).
     pub factor: f64,
     pub noise: NoiseSigma,
+    /// Ánh sáng khí quyển của cả ảnh cho Dehaze (`localcontrast::estimate_airlight`); `None` = chưa
+    /// ước lượng (bỏ qua Dehaze).
+    pub airlight: Option<[f32; 3]>,
 }
 
 /// Vùng cần kết xuất, theo toạ độ đầu ra ở độ phân giải gốc.
@@ -131,12 +135,17 @@ pub fn render_linear(
     }
     let nr = p.nr_luma > 0.0 || p.nr_chroma > 0.0;
     let sharp = Sharpen::from_params(p, f);
-    let margin = if nr { denoise::MARGIN } else { 0 } + sharp.map_or(0, |s| s.margin());
+    let local = LocalContrast::from_params(p, f, full_w.max(full_h), level.airlight);
+    let margin =
+        if nr { denoise::MARGIN } else { 0 } + sharp.map_or(0, |s| s.margin()) + local.map_or(0, |l| l.margin());
     let win = lens_win.unwrap_or(bbox);
     let win = if margin > 0 { clamp_rect(expand(win, margin), lw, lh) } else { win };
     let mut buf = crop_window(level.img, win);
     if nr {
         denoise::denoise(&mut buf, win.w as usize, win.h as usize, level.noise, p.nr_luma, p.nr_chroma);
+    }
+    if let Some(l) = &local {
+        crate::localcontrast::apply(&mut buf, win.w as usize, win.h as usize, l);
     }
     if let Some(s) = &sharp {
         crate::sharpen::apply(&mut buf, win.w as usize, win.h as usize, s);
@@ -200,7 +209,7 @@ mod tests {
     #[test]
     fn identity_region_copies_pixels() {
         let img = gradient(40, 30);
-        let lvl = Level { img: &img, factor: 1.0, noise: [0.0; 3] };
+        let lvl = Level { img: &img, factor: 1.0, noise: [0.0; 3], airlight: None };
         let r = Region { x: 5.0, y: 7.0, out_w: 10, out_h: 4, scale: 1.0 };
         let out = render_linear(&lvl, 40, 30, &Metadata::default(), &params(Geometry::default()), r).unwrap();
         assert_eq!((out.width, out.height), (10, 4));
@@ -215,7 +224,7 @@ mod tests {
         let half = crate::downscale(&full, 20);
         assert_eq!(half.width, 20);
         let g = Geometry { crop: CropRect { x: 0.5, y: 0.0, w: 0.5, h: 1.0 }, ..Default::default() };
-        let lvl = Level { img: &half, factor: 2.0, noise: [0.0; 3] };
+        let lvl = Level { img: &half, factor: 2.0, noise: [0.0; 3], airlight: None };
         let r = Region { x: 0.0, y: 0.0, out_w: 10, out_h: 15, scale: 0.5 };
         let out = render_linear(&lvl, 40, 30, &Metadata::default(), &params(g), r).unwrap();
         // Điểm đầu ra đầu tiên phủ x gốc 20..22 -> trung bình 20.5.
@@ -235,7 +244,7 @@ mod tests {
             }
         }
         let img = LinearImage { width: w, height: h, data };
-        let lvl = Level { img: &img, factor: 1.0, noise: [0.0; 3] };
+        let lvl = Level { img: &img, factor: 1.0, noise: [0.0; 3], airlight: None };
         let p = EditParams { sharpen: 100.0, sharpen_radius: 1.5, ..params(Geometry::default()) };
         let full = render_linear(
             &lvl,
@@ -275,9 +284,51 @@ mod tests {
     }
 
     #[test]
+    fn local_contrast_region_matches_full_render() {
+        let (w, h) = (900u32, 600u32);
+        let mut data = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let v = 0.3 + 0.2 * (((x / 4 + y / 6) % 2) as f32) + 0.1 * (x as f32 / w as f32);
+                data.extend_from_slice(&[v * 1.1, v, v * 0.9]);
+            }
+        }
+        let img = LinearImage { width: w, height: h, data };
+        let air = crate::localcontrast::estimate_airlight(&img);
+        let lvl = Level { img: &img, factor: 1.0, noise: [0.0; 3], airlight: Some(air) };
+        // Cạnh dài giả định lớn để bán kính Clarity/Dehaze đáng kể so với ảnh thử.
+        let p = EditParams { texture: 60.0, clarity: 70.0, dehaze: 50.0, ..params(Geometry::default()) };
+        let full = render_linear(
+            &lvl,
+            w,
+            h,
+            &Metadata::default(),
+            &p,
+            Region { x: 0.0, y: 0.0, out_w: w, out_h: h, scale: 1.0 },
+        )
+        .unwrap();
+        let sub = render_linear(
+            &lvl,
+            w,
+            h,
+            &Metadata::default(),
+            &p,
+            Region { x: 400.0, y: 250.0, out_w: 20, out_h: 16, scale: 1.0 },
+        )
+        .unwrap();
+        for j in 0..16usize {
+            for i in 0..20usize {
+                let a = &sub.data[(j * 20 + i) * 3..][..3];
+                let b = &full.data[((j + 250) * w as usize + i + 400) * 3..][..3];
+                assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4), "({i},{j}) {a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
     fn rotate90_region() {
         let img = gradient(40, 30);
-        let lvl = Level { img: &img, factor: 1.0, noise: [0.0; 3] };
+        let lvl = Level { img: &img, factor: 1.0, noise: [0.0; 3], airlight: None };
         let g = Geometry { rotate90: 1, ..Default::default() };
         let r = Region { x: 0.0, y: 0.0, out_w: 30, out_h: 40, scale: 1.0 };
         let out = render_linear(&lvl, 40, 30, &Metadata::default(), &params(g), r).unwrap();

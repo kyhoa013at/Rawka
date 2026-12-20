@@ -125,6 +125,16 @@ pub struct EditParams {
     pub saturation: f32,
     /// Vibrance (-100..+100): tăng/giảm bão hoà, mạnh hơn ở màu nhạt, nhẹ ở tông da.
     pub vibrance: f32,
+    /// Texture (-100..+100): tăng/làm mịn chi tiết cỡ vừa (da, lá, vải), không đụng cạnh lớn.
+    pub texture: f32,
+    /// Clarity (-100..+100): tương phản cục bộ ở thang lớn (giữ cạnh, không quầng).
+    pub clarity: f32,
+    /// Dehaze (-100..+100): khử sương mù (dark channel prior); âm = thêm sương.
+    pub dehaze: f32,
+    /// Color Grading: màu cho vùng tối, trung tính, vùng sáng và toàn ảnh.
+    pub grading: ColorGrading,
+    /// Hiệu chỉnh màu máy (Calibration): sắc độ/bão hoà của ba màu cơ bản, tint vùng tối.
+    pub calibration: Calibration,
     /// Giữ sắc độ khi nén tông sigmoid (0..100). 0 = áp sigmoid từng kênh như trước (màu rất sáng
     /// ngả về vàng/lơ), 100 = giữ nguyên sắc độ theo từng điểm ảnh. Sidecar cũ không có trường này
     /// thì là 0 (ảnh đã chỉnh giữ nguyên); ảnh mới mặc định 100.
@@ -177,6 +187,11 @@ impl Default for EditParams {
             hsl: Hsl::default(),
             saturation: 0.0,
             vibrance: 0.0,
+            texture: 0.0,
+            clarity: 0.0,
+            dehaze: 0.0,
+            grading: ColorGrading::default(),
+            calibration: Calibration::default(),
             hue_preserve: 100.0,
             sharpen: SHARPEN_DEFAULT,
             sharpen_radius: default_sharpen_radius(),
@@ -193,6 +208,116 @@ impl Default for EditParams {
             profile: String::new(),
             masks: Vec::new(),
         }
+    }
+}
+
+/// Một bánh xe màu của Color Grading.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GradeWheel {
+    /// Sắc độ (độ, 0..360), theo góc sắc Oklch (0 ≈ hồng đỏ, 30 đỏ, 110 vàng, 145 lục, 260 lam).
+    pub hue: f32,
+    /// Độ đậm màu thêm vào (0..100).
+    pub saturation: f32,
+    /// Độ sáng của vùng (-100..+100).
+    pub luminance: f32,
+}
+
+impl GradeWheel {
+    fn sanitized(self) -> Self {
+        let f = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
+        GradeWheel {
+            hue: if self.hue.is_finite() { self.hue.rem_euclid(360.0) } else { 0.0 },
+            saturation: f(self.saturation, 0.0, 100.0),
+            luminance: f(self.luminance, -100.0, 100.0),
+        }
+    }
+
+    pub fn is_neutral(&self) -> bool {
+        self.saturation == 0.0 && self.luminance == 0.0
+    }
+}
+
+/// Color Grading (giống bảng Color Grading của Lightroom).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColorGrading {
+    pub shadows: GradeWheel,
+    pub midtones: GradeWheel,
+    pub highlights: GradeWheel,
+    pub global: GradeWheel,
+    /// Độ chồng lấn giữa ba vùng (0..100, mặc định 50).
+    pub blending: f32,
+    /// Cân bằng (-100..+100): dương = vùng sáng rộng hơn, âm = vùng tối rộng hơn.
+    pub balance: f32,
+}
+
+impl Default for ColorGrading {
+    fn default() -> Self {
+        ColorGrading {
+            shadows: GradeWheel::default(),
+            midtones: GradeWheel::default(),
+            highlights: GradeWheel::default(),
+            global: GradeWheel::default(),
+            blending: 50.0,
+            balance: 0.0,
+        }
+    }
+}
+
+impl ColorGrading {
+    pub fn sanitized(self) -> Self {
+        let f = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        ColorGrading {
+            shadows: self.shadows.sanitized(),
+            midtones: self.midtones.sanitized(),
+            highlights: self.highlights.sanitized(),
+            global: self.global.sanitized(),
+            blending: f(self.blending, 0.0, 100.0, 50.0),
+            balance: f(self.balance, -100.0, 100.0, 0.0),
+        }
+    }
+
+    pub fn is_neutral(&self) -> bool {
+        [self.shadows, self.midtones, self.highlights, self.global].iter().all(GradeWheel::is_neutral)
+    }
+}
+
+/// Hiệu chỉnh màu máy: dịch sắc độ / bão hoà của từng màu cơ bản (đỏ, lục, lam) của ảnh, và tint
+/// lục–hồng của vùng tối. Mọi giá trị -100..+100.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Calibration {
+    pub shadow_tint: f32,
+    pub red_hue: f32,
+    pub red_saturation: f32,
+    pub green_hue: f32,
+    pub green_saturation: f32,
+    pub blue_hue: f32,
+    pub blue_saturation: f32,
+}
+
+impl Calibration {
+    pub fn sanitized(mut self) -> Self {
+        for v in [
+            &mut self.shadow_tint,
+            &mut self.red_hue,
+            &mut self.red_saturation,
+            &mut self.green_hue,
+            &mut self.green_saturation,
+            &mut self.blue_hue,
+            &mut self.blue_saturation,
+        ] {
+            *v = if v.is_finite() { v.clamp(-100.0, 100.0) } else { 0.0 };
+        }
+        self
+    }
+
+    /// Ma trận ba màu cơ bản có trung tính (không kể tint vùng tối).
+    pub fn primaries_neutral(&self) -> bool {
+        [self.red_hue, self.red_saturation, self.green_hue, self.green_saturation, self.blue_hue, self.blue_saturation]
+            .iter()
+            .all(|v| *v == 0.0)
     }
 }
 
@@ -300,6 +425,9 @@ impl EditParams {
             &mut s.blacks,
             &mut s.saturation,
             &mut s.vibrance,
+            &mut s.texture,
+            &mut s.clarity,
+            &mut s.dehaze,
         ] {
             *v = c(*v, -100.0, 100.0);
         }
@@ -307,6 +435,8 @@ impl EditParams {
             *v = c(*v, -100.0, 100.0);
         }
         s.curve = s.curve.sanitized();
+        s.grading = s.grading.sanitized();
+        s.calibration = s.calibration.sanitized();
         s.hue_preserve = c(s.hue_preserve, 0.0, 100.0);
         s.sharpen = c(s.sharpen, 0.0, 150.0);
         s.sharpen_radius = if s.sharpen_radius.is_finite() { s.sharpen_radius.clamp(0.5, 3.0) } else { 1.0 };

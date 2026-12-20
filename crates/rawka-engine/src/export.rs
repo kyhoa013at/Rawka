@@ -199,9 +199,9 @@ fn export_strips(
         } else {
             crate::denoise::estimate_noise(&small.data, small.width as usize, small.height as usize)
         };
-        Level { img: &small, factor: full.width as f64 / small.width as f64, noise }
+        Level { img: &small, factor: full.width as f64 / small.width as f64, noise, airlight: src.airlight }
     } else {
-        Level { img: full, factor: 1.0, noise: src.noise }
+        Level { img: full, factor: 1.0, noise: src.noise, airlight: src.airlight }
     };
 
     let consts = DevelopConstants::from_sanitized(&p);
@@ -443,6 +443,7 @@ mod tests {
             full: std::sync::Arc::new(LinearImage { width: w, height: h, data }),
             meta: rawka_sys::Metadata::default(),
             noise: [0.0; 3],
+            airlight: None,
             mask_rasters: Vec::new(),
             photo: exif::PhotoMeta {
                 make: "Fujifilm".into(),

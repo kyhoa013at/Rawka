@@ -143,6 +143,10 @@
         <div class="slider" data-key="whites" data-min="-100" data-max="100" data-step="1" data-label="Trắng"></div>
         <div class="slider" data-key="blacks" data-min="-100" data-max="100" data-step="1" data-label="Đen"></div>
         <div class="slider" data-key="hue_preserve" data-min="0" data-max="100" data-step="1" data-label="Giữ sắc độ" data-unit="%" title="Giữ nguyên sắc độ khi nén vùng sáng: 0% = nén từng kênh (màu rất sáng ngả vàng/lơ, như bản cũ), 100% = giữ sắc độ"></div>
+        <div class="group-label">Hiện diện</div>
+        <div class="slider" data-key="texture" data-min="-100" data-max="100" data-step="1" data-label="Texture" title="Làm rõ / làm mịn chi tiết cỡ vừa (da, lá, vải) mà không đụng cạnh lớn. Nhìn rõ ở 100%."></div>
+        <div class="slider" data-key="clarity" data-min="-100" data-max="100" data-step="1" data-label="Clarity" title="Tương phản cục bộ ở thang lớn; âm cho hiệu ứng mềm, mơ màng"></div>
+        <div class="slider" data-key="dehaze" data-min="-100" data-max="100" data-step="1" data-label="Dehaze" title="Khử sương mù, khói, hơi nước; âm để thêm sương"></div>
         <div class="group-label">Màu sắc</div>
         <div class="slider" data-key="vibrance" data-min="-100" data-max="100" data-step="1" data-label="Vibrance" title="Tăng/giảm bão hoà, mạnh ở màu nhạt, nhẹ tay với tông da"></div>
         <div class="slider" data-key="saturation" data-min="-100" data-max="100" data-step="1" data-label="Bão hoà" title="Bão hoà đều mọi màu; -100 = đen trắng"></div>
@@ -217,6 +221,56 @@
           <button data-tab="luminance">Độ sáng</button>
         </div>
         <div id="hsl-sliders"></div>
+      </section>
+      <section class="card" id="grading-card">
+        <h3>Color Grading <button id="grading-reset" class="link">Đặt lại</button></h3>
+        <div class="tabs" id="grading-tabs">
+          <button data-zone="shadows" class="active">Vùng tối</button>
+          <button data-zone="midtones">Trung tính</button>
+          <button data-zone="highlights">Vùng sáng</button>
+          <button data-zone="global">Toàn ảnh</button>
+        </div>
+        <div class="grading-wheel-wrap">
+          <canvas id="grading-wheel" width="360" height="360" title="Kéo để chọn sắc độ (góc) và độ đậm (khoảng cách tới tâm). Nhấp đúp để đặt lại."></canvas>
+        </div>
+        <div id="grading-sliders">
+          <div class="grading-group" data-zone="shadows">
+            <div class="slider compact grad grading-hue" data-key="grading.shadows.hue" data-min="0" data-max="360" data-step="1" data-label="Sắc độ" data-unit="°" data-history="Color Grading vùng tối: sắc độ"></div>
+            <div class="slider compact grad grading-sat" data-key="grading.shadows.saturation" data-min="0" data-max="100" data-step="1" data-label="Độ đậm" data-history="Color Grading vùng tối: độ đậm"></div>
+            <div class="slider compact grad" data-key="grading.shadows.luminance" data-min="-100" data-max="100" data-step="1" data-label="Độ sáng" data-history="Color Grading vùng tối: độ sáng" style="--track: linear-gradient(90deg, #111, #888, #fafafa)"></div>
+          </div>
+          <div class="grading-group hidden" data-zone="midtones">
+            <div class="slider compact grad grading-hue" data-key="grading.midtones.hue" data-min="0" data-max="360" data-step="1" data-label="Sắc độ" data-unit="°" data-history="Color Grading trung tính: sắc độ"></div>
+            <div class="slider compact grad grading-sat" data-key="grading.midtones.saturation" data-min="0" data-max="100" data-step="1" data-label="Độ đậm" data-history="Color Grading trung tính: độ đậm"></div>
+            <div class="slider compact grad" data-key="grading.midtones.luminance" data-min="-100" data-max="100" data-step="1" data-label="Độ sáng" data-history="Color Grading trung tính: độ sáng" style="--track: linear-gradient(90deg, #111, #888, #fafafa)"></div>
+          </div>
+          <div class="grading-group hidden" data-zone="highlights">
+            <div class="slider compact grad grading-hue" data-key="grading.highlights.hue" data-min="0" data-max="360" data-step="1" data-label="Sắc độ" data-unit="°" data-history="Color Grading vùng sáng: sắc độ"></div>
+            <div class="slider compact grad grading-sat" data-key="grading.highlights.saturation" data-min="0" data-max="100" data-step="1" data-label="Độ đậm" data-history="Color Grading vùng sáng: độ đậm"></div>
+            <div class="slider compact grad" data-key="grading.highlights.luminance" data-min="-100" data-max="100" data-step="1" data-label="Độ sáng" data-history="Color Grading vùng sáng: độ sáng" style="--track: linear-gradient(90deg, #111, #888, #fafafa)"></div>
+          </div>
+          <div class="grading-group hidden" data-zone="global">
+            <div class="slider compact grad grading-hue" data-key="grading.global.hue" data-min="0" data-max="360" data-step="1" data-label="Sắc độ" data-unit="°" data-history="Color Grading toàn ảnh: sắc độ"></div>
+            <div class="slider compact grad grading-sat" data-key="grading.global.saturation" data-min="0" data-max="100" data-step="1" data-label="Độ đậm" data-history="Color Grading toàn ảnh: độ đậm"></div>
+            <div class="slider compact grad" data-key="grading.global.luminance" data-min="-100" data-max="100" data-step="1" data-label="Độ sáng" data-history="Color Grading toàn ảnh: độ sáng" style="--track: linear-gradient(90deg, #111, #888, #fafafa)"></div>
+          </div>
+        </div>
+        <div class="slider compact" data-key="grading.blending" data-min="0" data-max="100" data-step="1" data-label="Hoà trộn" title="Độ chồng lấn giữa vùng tối, trung tính và vùng sáng"></div>
+        <div class="slider compact" data-key="grading.balance" data-min="-100" data-max="100" data-step="1" data-label="Cân bằng" title="Dương: vùng sáng rộng hơn; âm: vùng tối rộng hơn"></div>
+      </section>
+      <section class="card">
+        <h3>Hiệu chỉnh màu máy <button id="calib-reset" class="link">Đặt lại</button></h3>
+        <div class="slider compact grad" data-key="calibration.shadow_tint" data-min="-100" data-max="100" data-step="1" data-label="Tint vùng tối" style="--track: linear-gradient(90deg, #3fb54a, #808080, #d040c0)"></div>
+        <div class="group-label">Màu cơ bản đỏ</div>
+        <div class="slider compact grad" data-key="calibration.red_hue" data-min="-100" data-max="100" data-step="1" data-label="Sắc độ" data-history="Đỏ cơ bản: sắc độ" style="--track: linear-gradient(90deg, #d0307a, #e04040, #f08a24)"></div>
+        <div class="slider compact grad" data-key="calibration.red_saturation" data-min="-100" data-max="100" data-step="1" data-label="Bão hoà" data-history="Đỏ cơ bản: bão hoà" style="--track: linear-gradient(90deg, #808080, #e04040)"></div>
+        <div class="group-label">Màu cơ bản lục</div>
+        <div class="slider compact grad" data-key="calibration.green_hue" data-min="-100" data-max="100" data-step="1" data-label="Sắc độ" data-history="Lục cơ bản: sắc độ" style="--track: linear-gradient(90deg, #b5c83a, #3fb54a, #2fc0a8)"></div>
+        <div class="slider compact grad" data-key="calibration.green_saturation" data-min="-100" data-max="100" data-step="1" data-label="Bão hoà" data-history="Lục cơ bản: bão hoà" style="--track: linear-gradient(90deg, #808080, #3fb54a)"></div>
+        <div class="group-label">Màu cơ bản lam</div>
+        <div class="slider compact grad" data-key="calibration.blue_hue" data-min="-100" data-max="100" data-step="1" data-label="Sắc độ" data-history="Lam cơ bản: sắc độ" style="--track: linear-gradient(90deg, #2fb0d0, #3a6fe0, #8a4ae0)"></div>
+        <div class="slider compact grad" data-key="calibration.blue_saturation" data-min="-100" data-max="100" data-step="1" data-label="Bão hoà" data-history="Lam cơ bản: bão hoà" style="--track: linear-gradient(90deg, #808080, #3a6fe0)"></div>
+        <div class="hint">Đổi màu cơ bản của máy ảnh cho mọi màu trong ảnh (áp trước cân bằng trắng).</div>
       </section>
       <section class="card" id="crop-card">
         <h3>Cắt &amp; xoay <button id="btn-crop-reset" class="link">Đặt lại</button></h3>
@@ -441,5 +495,6 @@
   <script src="export.js"></script>
   <script src="settings.js"></script>
   <script src="snapshots.js"></script>
+  <script src="grading.js"></script>
 </body>
 </html>

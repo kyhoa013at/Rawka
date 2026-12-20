@@ -7,7 +7,7 @@
 //!       [--tiff] [--space srgb|display_p3|adobe_rgb|pro_photo] [--long-edge 2048] [--quality 92]
 //!       [--kelvin 5500] [--vibrance N] [--saturation N] [--hue-preserve 0..100] [--sharpen 0..150]
 //!       [--sharpen-radius 0.5..3] [--sharpen-masking 0..100] [--out-sharpen low|standard|high]
-//!       [--no-metadata] [--learn MAU.jpg | --learn-camera]
+//!       [--no-metadata] [--learn MAU.jpg | --learn-camera] [--params '{"clarity":40}' | thamso.json]
 use rawka_engine::{
     params::{CropRect, DemosaicMethod, EditParams},
     Engine,
@@ -155,6 +155,16 @@ fn main() {
             "--learn-camera" => learn = Some(None),
             "--cpu" => use_gpu = false,
             "--no-hl" => p.highlight_reconstruction = false,
+            // Ghép một phần tham số dạng JSON (như preset), vd. --params '{"clarity":40}'.
+            "--params" => {
+                let text = rest.get(i + 1).cloned().unwrap_or_default();
+                let text = std::fs::read_to_string(&text).unwrap_or(text);
+                match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text) {
+                    Ok(m) => p = rawka_engine::presets::merge(&p, &m),
+                    Err(e) => eprintln!("--params không đọc được: {e}"),
+                }
+                i += 1;
+            }
             other => eprintln!("bỏ qua tham số lạ: {other}"),
         }
         i += 1;

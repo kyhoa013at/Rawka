@@ -13,10 +13,12 @@ pub mod dcp;
 pub mod denoise;
 pub mod exif;
 pub mod export;
+pub mod filters;
 pub mod geometry;
 pub mod gpu;
 pub mod history;
 pub mod library;
+pub mod localcontrast;
 pub mod masks;
 pub mod params;
 pub mod pipeline;
@@ -166,6 +168,8 @@ struct Session {
     preview_factor: f64,
     noise_full: Option<NoiseSigma>,
     noise_preview: NoiseSigma,
+    /// Ánh sáng khí quyển cho Dehaze, ước lượng khi cần lần đầu.
+    airlight: Option<[f32; 3]>,
     lens_status: LensStatus,
     lens_profile: Option<String>,
     /// Ảnh xem trước tuyến tính đã qua giảm nhiễu/ống kính/hình học, theo khoá tham số.
@@ -187,6 +191,15 @@ impl Session {
         *self
             .noise_full
             .get_or_insert_with(|| denoise::estimate_noise(&full.data, full.width as usize, full.height as usize))
+    }
+
+    /// Ánh sáng khí quyển khi tham số có Dehaze (tính một lần cho ảnh đang mở).
+    fn airlight_for(&mut self, p: &EditParams) -> Option<[f32; 3]> {
+        if p.dehaze == 0.0 {
+            return None;
+        }
+        let full = &self.full;
+        Some(*self.airlight.get_or_insert_with(|| localcontrast::estimate_airlight(full)))
     }
 
     fn cache_put(&mut self, key: u64, r: Arc<MaskRaster>) {
@@ -286,6 +299,7 @@ fn base_key(p: &EditParams) -> String {
         p.nr_luma,
         p.nr_chroma,
         (p.sharpen, p.sharpen_radius, p.sharpen_masking),
+        (p.texture, p.clarity, p.dehaze),
         p.demosaic,
         p.highlight_reconstruction,
         &p.profile,
@@ -453,6 +467,7 @@ impl Engine {
             preview_factor,
             noise_full: None,
             noise_preview,
+            airlight: None,
             lens_status,
             lens_profile,
             preview_cache: None,
@@ -528,12 +543,13 @@ impl Engine {
                 let ph = ((oh as f64 * sp).round() as u32).max(1);
                 let region = Region { x: 0.0, y: 0.0, out_w: pw, out_h: ph, scale: pw as f64 / ow as f64 };
                 // Vùng cắt nhỏ: ảnh xem trước thu nhỏ không đủ chi tiết, lấy từ ảnh gốc.
+                let airlight = s.airlight_for(&p);
                 let img = if sp * s.preview_factor > 1.5 {
                     let noise = s.noise_full();
-                    let lvl = Level { img: &s.full, factor: 1.0, noise };
+                    let lvl = Level { img: &s.full, factor: 1.0, noise, airlight };
                     render::render_linear(&lvl, fw, fh, &s.meta, &p, region)?
                 } else {
-                    let lvl = Level { img: &s.preview, factor: s.preview_factor, noise: s.noise_preview };
+                    let lvl = Level { img: &s.preview, factor: s.preview_factor, noise: s.noise_preview, airlight };
                     render::render_linear(&lvl, fw, fh, &s.meta, &p, region)?
                 };
                 let img = Arc::new(img);
@@ -602,7 +618,8 @@ impl Engine {
             Some((k, img)) if *k == key => Arc::clone(img),
             _ => {
                 let noise = s.noise_full();
-                let lvl = Level { img: &s.full, factor: 1.0, noise };
+                let airlight = s.airlight_for(&p);
+                let lvl = Level { img: &s.full, factor: 1.0, noise, airlight };
                 let region = Region { x, y, out_w: w, out_h: h, scale };
                 let img = Arc::new(render::render_linear(&lvl, s.full.width, s.full.height, &s.meta, &p, region)?);
                 s.detail_cache = Some((key, Arc::clone(&img)));
@@ -654,8 +671,9 @@ impl Engine {
         let s = self.session.as_mut().ok_or(EngineError::NoImage)?;
         let noise = if params.nr_luma > 0.0 || params.nr_chroma > 0.0 { s.noise_full() } else { [0.0; 3] };
         let mask_rasters = s.mask_rasters(&params.sanitized());
+        let airlight = s.airlight_for(&params.sanitized());
         let photo = photo_meta(&s.path, &s.meta);
-        Ok(ExportSource { full: Arc::clone(&s.full), meta: s.meta.clone(), noise, mask_rasters, photo })
+        Ok(ExportSource { full: Arc::clone(&s.full), meta: s.meta.clone(), noise, airlight, mask_rasters, photo })
     }
 
     /// Hồ sơ DCP tìm được cho máy của ảnh đang mở.
@@ -709,6 +727,8 @@ pub struct ExportSource {
     pub full: Arc<LinearImage>,
     pub meta: Metadata,
     pub noise: NoiseSigma,
+    /// Ánh sáng khí quyển cho Dehaze (`None` khi không dùng).
+    pub airlight: Option<[f32; 3]>,
     /// Raster mặt nạ theo thứ tự `params.masks` (xem `Session::mask_rasters`).
     pub mask_rasters: Vec<Option<Arc<MaskRaster>>>,
     /// Thông tin chụp, sao/nhãn ghi vào file xuất.
@@ -797,6 +817,21 @@ mod tests {
         full.hsl.luminance = [0.0, 50.0, -30.0, 0.0, 70.0, -60.0, 20.0, 0.0];
         full.saturation = 25.0;
         full.vibrance = 60.0;
+        full.grading.shadows = params::GradeWheel { hue: 230.0, saturation: 40.0, luminance: -20.0 };
+        full.grading.highlights = params::GradeWheel { hue: 70.0, saturation: 30.0, luminance: 10.0 };
+        full.grading.global = params::GradeWheel { hue: 20.0, saturation: 10.0, luminance: 5.0 };
+        full.grading.balance = 30.0;
+        full.calibration =
+            params::Calibration { shadow_tint: 20.0, red_hue: 30.0, blue_saturation: -40.0, ..Default::default() };
+        // Chỉ Color Grading (không HSL, không bão hoà).
+        let grading_only = EditParams {
+            grading: params::ColorGrading {
+                midtones: params::GradeWheel { hue: 140.0, saturation: 60.0, luminance: 0.0 },
+                blending: 10.0,
+                ..Default::default()
+            },
+            ..base.clone()
+        };
         // Chỉ bão hoà/vibrance (không HSL theo dải), và sigmoid từng kênh như sidecar cũ.
         let color_only = EditParams { saturation: -40.0, vibrance: -30.0, hue_preserve: 0.0, ..base.clone() };
         let half_hp = EditParams { hue_preserve: 50.0, ..full.clone() };
@@ -810,7 +845,7 @@ mod tests {
             })
             .collect();
         gpu.load(&data, 10, 10).unwrap();
-        for p in [base, full, color_only, half_hp] {
+        for p in [base, full, color_only, half_hp, grading_only] {
             let c = DevelopConstants::from_params(&p);
             let g = gpu.render(&c).unwrap();
             let cpu = pipeline::render_rgba8_cpu(&data, &c);

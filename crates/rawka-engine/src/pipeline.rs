@@ -8,12 +8,15 @@
 //!      sắc độ (`hue_preserve`, cách của darktable sigmoid)
 //!   3. LUT tông theo từng kênh (tra theo thang cảm nhận y^(1/2.2)):
 //!      vùng sáng/tối/trắng/đen tham số + đường cong RGB + đường cong R/G/B
-//!   4. HSL theo 8 dải màu, rồi bão hoà chung + vibrance, trong không gian Oklab (giữ độ sáng
-//!      cảm nhận khi đổi sắc)
+//!   4. HSL theo 8 dải màu, rồi bão hoà chung + vibrance, rồi Color Grading (vùng tối / trung tính /
+//!      vùng sáng / toàn ảnh), trong không gian Oklab (giữ độ sáng cảm nhận khi đổi sắc)
+//!
+//! Hiệu chỉnh màu máy (Calibration: sắc độ/bão hoà ba màu cơ bản) là một ma trận 3×3 gộp vào
+//! ma trận develop ở bước 1; tint vùng tối của nó đi cùng Color Grading.
 //!   5. Ra màn hình/xuất file: Rec.2020 -> sRGB (LittleCMS khi xuất, ma trận + OETF khi xem trước)
 
 use crate::masks::{display_adjust, Locals, PixelMap, FLAG_ACTIVE, FLAG_DISPLAY, FLAG_SCENE, LUMA_REC2020, MAX_MASKS};
-use crate::params::{EditParams, HSL_BANDS};
+use crate::params::{Calibration, ColorGrading, EditParams, HSL_BANDS};
 
 pub type Mat3 = [[f64; 3]; 3];
 
@@ -107,6 +110,43 @@ pub fn white_balance_matrix(temperature: f32, tint: f32) -> Mat3 {
     let scale = [[d[0] / s[0], 0.0, 0.0], [0.0, d[1] / s[1], 0.0], [0.0, 0.0, d[2] / s[2]]];
     let adapt_xyz = mul(&invert(&BRADFORD), &mul(&scale, &BRADFORD));
     mul(&invert(&REC2020_TO_XYZ), &mul(&adapt_xyz, &REC2020_TO_XYZ))
+}
+
+/// Xoay sắc tối đa (độ) của một màu cơ bản khi thanh Sắc độ của Calibration ở ±100.
+pub const CALIBRATION_MAX_HUE_DEG: f64 = 25.0;
+
+/// Ma trận hiệu chỉnh màu máy trong Rec.2020 tuyến tính: mỗi màu cơ bản (cột) được xoay quanh
+/// trục xám (+ = đỏ→lục→lam) và đẩy xa/lại gần trục xám, rồi chuẩn hoá cột để trắng giữ nguyên.
+pub fn calibration_matrix(c: &Calibration) -> Mat3 {
+    let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    if c.primaries_neutral() {
+        return id;
+    }
+    let n = 1.0 / 3f64.sqrt();
+    let hs = [(c.red_hue, c.red_saturation), (c.green_hue, c.green_saturation), (c.blue_hue, c.blue_saturation)];
+    let mut m = [[0.0; 3]; 3];
+    for (i, (hue, sat)) in hs.iter().enumerate() {
+        let e = id[i];
+        let th = (*hue as f64 / 100.0 * CALIBRATION_MAX_HUE_DEG).to_radians();
+        let (sn, cs) = th.sin_cos();
+        // Rodrigues quanh trục k = (1,1,1)/√3.
+        let k = [n, n, n];
+        let kxe = [k[1] * e[2] - k[2] * e[1], k[2] * e[0] - k[0] * e[2], k[0] * e[1] - k[1] * e[0]];
+        let kde = k[0] * e[0] + k[1] * e[1] + k[2] * e[2];
+        let r: [f64; 3] = std::array::from_fn(|j| e[j] * cs + kxe[j] * sn + k[j] * kde * (1.0 - cs));
+        let g = kde * n; // thành phần trên trục xám (mỗi kênh)
+        let s = 1.0 + *sat as f64 / 100.0 * 0.6;
+        for j in 0..3 {
+            m[j][i] = g + s * (r[j] - g);
+        }
+    }
+    let k = mul_vec(&invert(&m), [1.0, 1.0, 1.0]);
+    for row in m.iter_mut() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v *= k[j];
+        }
+    }
+    m
 }
 
 /// Giới hạn của `EditParams::temperature` (độ lệch mired so với lúc chụp) mà ma trận cân trắng
@@ -256,10 +296,23 @@ pub struct HslConstants {
     pub bands: [[f32; 4]; HSL_BANDS],
     /// (bão hoà chung, vibrance, 0, 0), mỗi giá trị -1..1.
     pub global: [f32; 4],
+    /// Color Grading: 0..3 = (Δa, Δb, ΔL, 0) cho vùng tối, trung tính, vùng sáng, toàn ảnh;
+    /// 4 = (tâm, nửa độ rộng vùng chuyển, bật (1/0), 0) theo Oklab L.
+    pub grade: [[f32; 4]; 5],
 }
 
 impl HslConstants {
+    #[cfg(test)]
     fn new(h: &crate::params::Hsl, saturation: f32, vibrance: f32) -> Self {
+        Self::with_grading(h, saturation, vibrance, None)
+    }
+
+    fn with_grading(
+        h: &crate::params::Hsl,
+        saturation: f32,
+        vibrance: f32,
+        grading: Option<(&ColorGrading, f32)>,
+    ) -> Self {
         let m1 = mul(&OKLAB_M1_SRGB, &REC2020_TO_SRGB);
         let mut bands = [[0f32; 4]; HSL_BANDS];
         for (i, b) in bands.iter_mut().enumerate() {
@@ -277,6 +330,7 @@ impl HslConstants {
             m2_inv: to_f32(&invert(&OKLAB_M2)),
             bands,
             global: [saturation / 100.0, vibrance / 100.0, 0.0, 0.0],
+            grade: grading.map_or([[0.0; 4]; 5], |(g, tint)| grade_constants(g, tint)),
         }
     }
 
@@ -322,9 +376,45 @@ impl HslConstants {
         let a = (lab[1] * cs - lab[2] * sn) * sat;
         let b = (lab[1] * sn + lab[2] * cs) * sat;
         let g = global_color_scale(a, b, hue, self.global);
-        let lms = mv(&self.m2_inv, [l, a * g, b * g]).map(|v| v * v * v);
+        let (l, a, b) = grade(&self.grade, l, a * g, b * g);
+        let lms = mv(&self.m2_inv, [l, a, b]).map(|v| v * v * v);
         mv(&self.m1_inv, lms)
     }
+}
+
+/// Độ đậm (chroma Oklab) thêm vào khi bánh xe Color Grading ở 100.
+pub const GRADE_CHROMA: f32 = 0.08;
+
+/// Hằng số Color Grading (xem `HslConstants::grade`). `shadow_tint`: tint vùng tối của
+/// Calibration (-100..100, + = hồng).
+fn grade_constants(g: &ColorGrading, shadow_tint: f32) -> [[f32; 4]; 5] {
+    let wheel = |w: &crate::params::GradeWheel, lum_k: f32| {
+        let (sn, cs) = w.hue.to_radians().sin_cos();
+        let c = w.saturation / 100.0 * GRADE_CHROMA;
+        [c * cs, c * sn, w.luminance / 100.0 * lum_k, 0.0]
+    };
+    let mut s = wheel(&g.shadows, 0.12);
+    s[0] += shadow_tint / 100.0 * 0.03;
+    s[1] -= shadow_tint / 100.0 * 0.01;
+    let center = 0.55 - 0.25 * g.balance / 100.0;
+    let half = 0.04 + 0.16 * g.blending / 100.0;
+    [s, wheel(&g.midtones, 0.12), wheel(&g.highlights, 0.12), wheel(&g.global, 0.08), [center, half, 1.0, 0.0]]
+}
+
+/// Color Grading trên (L, a, b) Oklab. Khớp `grade` trong WGSL.
+#[inline]
+fn grade(gr: &[[f32; 4]; 5], l: f32, a: f32, b: f32) -> (f32, f32, f32) {
+    let [c, half, on, _] = gr[4];
+    if on == 0.0 {
+        return (l, a, b);
+    }
+    let ws = 1.0 - smoothstep(c - 0.18 - half, c - 0.18 + half, l);
+    let wh = smoothstep(c + 0.18 - half, c + 0.18 + half, l);
+    let wm = (1.0 - ws - wh).max(0.0);
+    // Đen tuyệt đối giữ nguyên đen.
+    let k = (l / 0.1).clamp(0.0, 1.0);
+    let mix = |i: usize| ws * gr[0][i] + wm * gr[1][i] + wh * gr[2][i] + gr[3][i];
+    (l + mix(2) * k, a + mix(0) * k, b + mix(1) * k)
 }
 
 /// Hệ số nhân chroma Oklab của bão hoà chung và vibrance (khớp `global_color_scale` trong WGSL).
@@ -466,7 +556,7 @@ impl DevelopConstants {
     /// Như `from_params` cho tham số đã qua `EditParams::sanitized` (không sao chép lại nét cọ).
     pub fn from_sanitized(p: &EditParams) -> Self {
         let gain = 2f64.powf(p.exposure as f64);
-        let wb = white_balance_matrix(p.temperature, p.tint);
+        let wb = mul(&white_balance_matrix(p.temperature, p.tint), &calibration_matrix(&p.calibration));
         let mut matrix = [[0f32; 3]; 3];
         for i in 0..3 {
             for j in 0..3 {
@@ -483,8 +573,16 @@ impl DevelopConstants {
         let k = wc * gc * (gd - 1.0) / (gc - gd * wc);
         let a = (wc + k) / wc;
         let tone_lut = build_tone_lut(p);
-        let color = !p.hsl.is_neutral() || p.saturation != 0.0 || p.vibrance != 0.0;
-        let hsl = color.then(|| HslConstants::new(&p.hsl, p.saturation, p.vibrance));
+        let grading = !p.grading.is_neutral() || p.calibration.shadow_tint != 0.0;
+        let color = !p.hsl.is_neutral() || p.saturation != 0.0 || p.vibrance != 0.0 || grading;
+        let hsl = color.then(|| {
+            HslConstants::with_grading(
+                &p.hsl,
+                p.saturation,
+                p.vibrance,
+                grading.then_some((&p.grading, p.calibration.shadow_tint)),
+            )
+        });
         DevelopConstants {
             matrix,
             contrast_c: c as f32,
@@ -905,6 +1003,39 @@ mod tests {
         // Đổi qua lại K <-> độ lệch.
         let t = kelvin_to_temperature(5000.0, 6500.0);
         assert!(t > 0.0 && (temperature_to_kelvin(5000.0, t) - 6500.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn calibration_keeps_white_and_shifts_primaries() {
+        let c = Calibration { red_hue: 60.0, red_saturation: 50.0, blue_hue: -40.0, ..Default::default() };
+        let m = calibration_matrix(&c);
+        let w = mul_vec(&m, [1.0, 1.0, 1.0]);
+        assert!(w.iter().all(|v| approx(*v, 1.0, 1e-9)), "{w:?}");
+        // Đỏ xoay về phía lục (cam) và đậm hơn; lục gần như giữ nguyên hướng.
+        let r = mul_vec(&m, [1.0, 0.0, 0.0]);
+        assert!(r[1] > 0.02 && r[1] > r[2], "{r:?}");
+        let g = mul_vec(&m, [0.0, 1.0, 0.0]);
+        assert!(g[1] > g[0] && g[1] > g[2], "{g:?}");
+        assert_eq!(calibration_matrix(&Calibration::default())[0], [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn color_grading_tints_by_tone_zone() {
+        let mut p = EditParams::default();
+        // Vùng tối ngả lam (hue ~260), vùng sáng ngả vàng (~100).
+        p.grading.shadows = crate::params::GradeWheel { hue: 260.0, saturation: 80.0, luminance: 0.0 };
+        p.grading.highlights = crate::params::GradeWheel { hue: 100.0, saturation: 80.0, luminance: 0.0 };
+        let c = DevelopConstants::from_params(&p);
+        assert!(c.hsl.is_some());
+        let to_srgb = to_f32(&REC2020_TO_SRGB);
+        let dark = mv(&to_srgb, c.apply([0.02; 3]));
+        let bright = mv(&to_srgb, c.apply([0.6; 3]));
+        assert!(dark[2] > dark[0] * 1.1, "{dark:?}");
+        assert!(bright[0] > bright[2] * 1.05 && bright[1] > bright[2] * 1.05, "{bright:?}");
+        // Đen tuyệt đối vẫn đen.
+        assert!(c.apply([0.0; 3]).iter().all(|v| v.abs() < 1e-4));
+        // Không chỉnh thì bỏ qua bước màu.
+        assert!(DevelopConstants::from_params(&EditParams::default()).hsl.is_none());
     }
 
     #[test]
