@@ -193,6 +193,11 @@ select {
 #mask-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; touch-action: none; }
 #mask-overlay.active { pointer-events: auto; cursor: crosshair; }
 #mask-overlay.active.pan { pointer-events: none; }
+#spot-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; touch-action: none; }
+#spot-overlay.active { pointer-events: auto; cursor: none; }
+#spot-overlay.active.pan { pointer-events: none; }
+#spot-card .row-buttons { align-items: center; }
+#spot-card .tabs { margin-left: auto; }
 .mask-list { list-style: none; margin: 4px 0 6px; padding: 0; font-size: 12px; }
 .mask-list li { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 4px; }
 .mask-list li.active { background: #3a3a40; }

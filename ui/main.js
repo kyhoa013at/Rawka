@@ -53,6 +53,8 @@ const DEFAULTS = Object.freeze({
   nr_luma: 0, nr_chroma: 25, demosaic: 'rcd', highlight_reconstruction: true, profile: '',
   // Mặt nạ chỉnh cục bộ (xem masks.js).
   masks: [],
+  // Vết xoá (xem spots.js).
+  spots: [],
 });
 const LABELS = { exposure: 'Phơi sáng', temperature: 'Nhiệt độ', tint: 'Tint', contrast: 'Tương phản',
   highlights: 'Vùng sáng', shadows: 'Vùng tối', whites: 'Trắng', blacks: 'Đen', lens_correction: 'Ống kính' };
@@ -339,6 +341,7 @@ function syncControls() {
   syncTemperatureRange();
   for (const k of Object.keys(sliders)) sliders[k].set(getParam(k) ?? 0);
   $('lens').checked = !!state.params.lens_correction;
+  if (typeof syncSpots === 'function') syncSpots();
   drawCurve();
   syncDetailControls();
   if (typeof syncMasks === 'function') syncMasks();
@@ -827,6 +830,7 @@ function applyView() {
   drawNavigator();
   if (state.cropMode) placeCropBox();
   if (typeof drawMaskOverlay === 'function') drawMaskOverlay();
+  if (typeof drawSpots === 'function') drawSpots();
 }
 
 function fitView() {
@@ -1075,6 +1079,7 @@ function setCropMode(on) {
   state.cropMode = on;
   cropBase = null;
   if (on && typeof selectMask === 'function') selectMask(-1);
+  if (on && typeof setSpotTool === 'function') setSpotTool(false);
   cropBox.classList.toggle('hidden', !on);
   $('btn-crop').classList.toggle('active', on);
   $('btn-crop-done').classList.toggle('hidden', !on);
@@ -1239,6 +1244,8 @@ const GROUPS = {
   geometry: ['geometry'],
   // Mặt nạ gắn với từng ảnh: không lưu vào preset.
   masks: ['masks'],
+  // Xoá vết: chỉ sao chép khi chọn rõ (bụi cảm biến nằm cùng chỗ trên các ảnh).
+  spots: ['spots'],
 };
 const groupOf = (key) => Object.keys(GROUPS).find((g) => GROUPS[g].includes(key)) || 'tone';
 
@@ -1747,6 +1754,7 @@ const before = (on) => {
   state.showBefore = on;
   requestRender();
   if (typeof drawMaskOverlay === 'function') drawMaskOverlay();
+  if (typeof drawSpots === 'function') drawSpots();
 };
 $('btn-before').addEventListener('pointerdown', () => before(true));
 $('btn-before').addEventListener('pointerup', () => before(false));

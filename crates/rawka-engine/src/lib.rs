@@ -18,6 +18,7 @@ pub mod export;
 pub mod filters;
 pub mod geometry;
 pub mod gpu;
+pub mod heal;
 pub mod history;
 pub mod library;
 pub mod localcontrast;
@@ -301,6 +302,7 @@ fn base_key(p: &EditParams) -> String {
         p.lens_vignetting,
         &p.lens_manual,
         &p.defringe,
+        &p.spots,
         p.nr_luma,
         p.nr_chroma,
         (p.sharpen, p.sharpen_radius, p.sharpen_masking),
@@ -721,6 +723,14 @@ impl Engine {
         let out = auto::auto_adjust(&src, &p, what);
         log::info!("tự động ({what:?}): {} ms", t0.elapsed().as_millis());
         Ok(out)
+    }
+
+    /// Chỗ lấy mẫu tự động cho vết xoá tại (x, y) chuẩn hoá, bán kính theo cạnh dài.
+    pub fn heal_source(&mut self, params: &EditParams, x: f32, y: f32, radius: f32) -> Result<(f32, f32)> {
+        let p = params.sanitized();
+        self.ensure_decoded(&p)?;
+        let s = self.session.as_ref().ok_or(EngineError::NoImage)?;
+        Ok(heal::find_source(&s.preview, s.full.width, s.full.height, x, y, radius))
     }
 
     /// Upright tự động: trả về tham số mới (góc xoay + phối cảnh) cho ảnh đang mở.

@@ -1,5 +1,5 @@
 //! Kết xuất tuyến tính theo vùng: bù tối góc tay -> giảm nhiễu -> khử viền -> Dehaze/Clarity/Texture
-//! -> làm nét -> sửa ống kính -> hình học (xoay/cắt)
+//! -> làm nét -> sửa ống kính -> xoá vết -> hình học (xoay/cắt)
 //! -> lấy mẫu.
 //!
 //! Mọi đường kết xuất (ảnh xem trước, vùng 100%, xuất file theo dải) đều đi qua
@@ -10,6 +10,7 @@
 use crate::defringe::{DefringeOp, Manual};
 use crate::denoise::{self, NoiseSigma};
 use crate::geometry::GeomMap;
+use crate::heal::HealOp;
 use crate::localcontrast::LocalContrast;
 use crate::params::EditParams;
 use crate::sharpen::Sharpen;
@@ -134,7 +135,7 @@ pub fn render_linear(
         }
         (bx0, by0, bx1, by1) = b;
     }
-    let bbox = clamp_rect(
+    let mut bbox = clamp_rect(
         Rect {
             x: (bx0 / f).floor() as i32 - 2,
             y: (by0 / f).floor() as i32 - 2,
@@ -144,6 +145,11 @@ pub fn render_linear(
         lw,
         lh,
     );
+    // Xoá vết: vùng đọc phải đủ đĩa nguồn/đích của mọi vết chạm vào vùng.
+    let heal = HealOp::from_params(p, full_w, full_h, f);
+    if let Some(hop) = &heal {
+        bbox = clamp_rect(hop.expand_bounds(bbox), lw, lh);
+    }
 
     // Cửa sổ ảnh nguồn cần đọc.
     let flags = lens_flags(p);
@@ -179,7 +185,7 @@ pub fn render_linear(
     }
 
     // Ảnh đã sửa ống kính trên vùng bbox (hoặc chính cửa sổ khi không sửa).
-    let (base, origin) = match lens_win {
+    let (mut base, origin) = match lens_win {
         Some(_) => match rawka_sys::lens_correct_region(&buf, win, lw, lh, meta, flags, bbox)? {
             Some(v) => (v, bbox),
             None => (buf, win),
@@ -187,6 +193,9 @@ pub fn render_linear(
         None => (buf, win),
     };
     let (bw, bh) = (origin.w as usize, origin.h as usize);
+    if let Some(hop) = &heal {
+        hop.apply(&mut base, bw, bh, origin.x, origin.y, lw, lh);
+    }
 
     // Lấy mẫu hình học. Thu nhỏ (ít hơn một điểm đầu ra cho mỗi điểm nguồn) thì siêu lấy mẫu 2×2.
     let density = region.scale * f; // điểm đầu ra trên một điểm nguồn
@@ -365,5 +374,35 @@ mod tests {
         let out = render_linear(&lvl, 40, 30, &Metadata::default(), &params(g), r).unwrap();
         // Góc trên-trái đầu ra = điểm (0, 29) của nguồn.
         assert_eq!(&out.data[0..2], &[0.0, 29.0]);
+    }
+
+    #[test]
+    fn spots_region_matches_full_render() {
+        use crate::params::{Spot, SpotMode};
+        let (w, h) = (120u32, 80u32);
+        let mut data = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let v = 0.1 + 0.3 * x as f32 / w as f32 + 0.02 * ((x * 7 + y * 3) % 5) as f32;
+                data.extend_from_slice(&[v, v * 0.9, v * 0.7]);
+            }
+        }
+        let img = LinearImage { width: w, height: h, data };
+        let lvl = Level { img: &img, factor: 1.0, noise: [0.0; 3], airlight: None };
+        let spot = |x, y, sx, sy, mode| Spot { x, y, sx, sy, radius: 0.06, feather: 40.0, opacity: 100.0, mode };
+        let p = EditParams {
+            spots: vec![spot(0.5, 0.5, 0.15, 0.3, SpotMode::Heal), spot(0.15, 0.3, 0.85, 0.7, SpotMode::Clone)],
+            ..params(Geometry { angle: 2.0, ..Default::default() })
+        };
+        let render = |r| render_linear(&lvl, w, h, &Metadata::default(), &p, r).unwrap();
+        let full = render(Region { x: 0.0, y: 0.0, out_w: w, out_h: h, scale: 1.0 });
+        let sub = render(Region { x: 52.0, y: 34.0, out_w: 16, out_h: 12, scale: 1.0 });
+        for j in 0..12usize {
+            for i in 0..16usize {
+                let a = &sub.data[(j * 16 + i) * 3..][..3];
+                let b = &full.data[((j + 34) * w as usize + i + 52) * 3..][..3];
+                assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5), "({i},{j}) {a:?} {b:?}");
+            }
+        }
     }
 }

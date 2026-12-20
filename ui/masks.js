@@ -217,6 +217,7 @@ function deleteMask(i) {
 
 function selectMask(i) {
   if (i >= 0 && state.cropMode) setCropMode(false);
+  if (i >= 0 && typeof setSpotTool === 'function') setSpotTool(false);
   mk.sel = i;
   const m = selMask();
   if (m) mk.tool = m.kind === 'linear' || m.kind === 'radial' ? 'shape' : 'paint';

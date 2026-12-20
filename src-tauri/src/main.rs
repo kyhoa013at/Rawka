@@ -175,6 +175,19 @@ async fn auto_adjust(
     .await
 }
 
+/// Chỗ lấy mẫu tự động cho vết xoá (toạ độ chuẩn hoá).
+#[tauri::command]
+async fn heal_source(
+    params: EditParams,
+    x: f32,
+    y: f32,
+    radius: f32,
+    engine: State<'_, SharedEngine>,
+) -> Result<(f32, f32), String> {
+    let engine = Arc::clone(&engine);
+    blocking(move || lock(&engine)?.heal_source(&params, x, y, radius).map_err(|e| e.to_string())).await
+}
+
 /// Upright tự động (xem `rawka_engine::upright`).
 #[tauri::command]
 async fn auto_upright(
@@ -664,6 +677,7 @@ fn main() {
             learn_color,
             auto_adjust,
             auto_upright,
+            heal_source,
             lens_status,
             save_params,
             list_presets,

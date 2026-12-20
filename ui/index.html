@@ -94,12 +94,14 @@
         <button id="btn-open-2" class="primary">Mở ảnh…</button>
       </div>
       <canvas id="mask-overlay"></canvas>
+      <canvas id="spot-overlay"></canvas>
       <div id="busy" class="busy hidden">Đang xử lý…</div>
       <div class="viewer-tools">
         <button id="btn-fit" title="Vừa khung (phím 0)">Vừa khung</button>
         <button id="btn-100" title="100% điểm ảnh gốc (phím 1, hoặc nhấp đúp vào ảnh)">100%</button>
         <span id="zoom-label" class="zoom-label"></span>
         <button id="btn-crop" title="Cắt &amp; xoay (phím R)">Cắt</button>
+        <button id="btn-spot" title="Xoá vết (phím Q)">Xoá vết</button>
         <button id="btn-before" title="Giữ để xem ảnh gốc (phím \)">Trước / Sau</button>
       </div>
     </section>
@@ -158,6 +160,25 @@
         </div>
         <div id="learn-amount" class="hidden"></div>
         <div class="hint" id="learn-hint">Thay cân bằng trắng, đường cong, HSL và bão hoà bằng màu học được; các chỉnh khác giữ nguyên.</div>
+      </section>
+      <section class="card" id="spot-card">
+        <h3>Xoá vết <span class="hint-inline">Q bật/tắt · Del xoá vết chọn</span></h3>
+        <div class="row-buttons">
+          <button id="spot-toggle" title="Nhấp lên ảnh để xoá vết; kéo để tự chọn chỗ lấy mẫu">Bật công cụ</button>
+          <div class="tabs" id="spot-mode">
+            <button data-mode="heal" title="Lấy kết cấu từ nguồn, hoà màu với xung quanh">Heal</button>
+            <button data-mode="clone" title="Chép y nguyên từ nguồn">Clone</button>
+          </div>
+        </div>
+        <div class="sslider compact" data-k="size" data-min="0.2" data-max="15" data-step="0.1" data-label="Cỡ" data-unit="%"></div>
+        <div class="sslider compact" data-k="feather" data-min="0" data-max="100" data-step="1" data-label="Độ mềm"></div>
+        <div class="sslider compact" data-k="opacity" data-min="0" data-max="100" data-step="1" data-label="Độ đậm"></div>
+        <div class="row-buttons">
+          <label class="check"><input type="checkbox" id="spot-show" checked /> Hiện vết</label>
+          <span id="spot-count" class="hint-inline"></span>
+          <button id="spot-clear" class="link">Xoá tất cả</button>
+        </div>
+        <div class="hint">Nhấp lên vết bụi/mụn: Rawka tự tìm chỗ lấy mẫu. Kéo vòng nét đứt để đổi nguồn, kéo vòng nét liền để di chuyển; [ ] đổi cỡ.</div>
       </section>
       <section class="card" id="mask-card">
         <h3>Mặt nạ <span class="hint-inline">O lớp phủ · Esc bỏ chọn</span></h3>
@@ -479,6 +500,7 @@
         <label class="check"><input type="checkbox" data-group="effects" /> Hiệu ứng (tối góc, hạt film)</label>
         <label class="check"><input type="checkbox" data-group="geometry" /> Cắt &amp; xoay</label>
         <label class="check"><input type="checkbox" data-group="masks" /> Mặt nạ (thay toàn bộ mặt nạ của ảnh đích)</label>
+        <label class="check"><input type="checkbox" data-group="spots" /> Xoá vết (bụi cảm biến: cùng chỗ trên mọi ảnh)</label>
       </div>
       <div class="row-buttons"><button type="button" id="copy-all" class="link">Chọn hết</button><button type="button" id="copy-none" class="link">Bỏ hết</button></div>
       <div class="exp-actions">
@@ -534,6 +556,7 @@
 
   <script src="main.js"></script>
   <script src="masks.js"></script>
+    <script src="spots.js"></script>
   <script src="library.js"></script>
   <script src="export.js"></script>
   <script src="settings.js"></script>

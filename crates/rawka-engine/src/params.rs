@@ -178,6 +178,8 @@ pub struct EditParams {
     pub profile: String,
     /// Mặt nạ chỉnh cục bộ (tối đa `MAX_MASKS`).
     pub masks: Vec<Mask>,
+    /// Vết xoá (healing / clone), áp dụng theo thứ tự (tối đa `MAX_SPOTS`).
+    pub spots: Vec<Spot>,
 }
 
 impl Default for EditParams {
@@ -219,6 +221,7 @@ impl Default for EditParams {
             highlight_reconstruction: true,
             profile: String::new(),
             masks: Vec::new(),
+            spots: Vec::new(),
         }
     }
 }
@@ -390,6 +393,57 @@ impl Grain {
     fn sanitized(self) -> Self {
         let f = |v: f32, d: f32| if v.is_finite() { v.clamp(0.0, 100.0) } else { d };
         Grain { amount: f(self.amount, 0.0), size: f(self.size, 25.0), roughness: f(self.roughness, 50.0) }
+    }
+}
+
+pub const MAX_SPOTS: usize = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpotMode {
+    /// Lấy kết cấu từ nguồn, khớp màu/độ sáng với xung quanh đích.
+    #[default]
+    Heal,
+    /// Chép y nguyên từ nguồn.
+    Clone,
+}
+
+/// Một vết xoá. Toạ độ chuẩn hoá theo rộng/cao ảnh nguồn (như mặt nạ), bán kính theo cạnh dài.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spot {
+    pub x: f32,
+    pub y: f32,
+    pub sx: f32,
+    pub sy: f32,
+    pub radius: f32,
+    /// 0..100
+    pub feather: f32,
+    /// 0..100
+    pub opacity: f32,
+    pub mode: SpotMode,
+}
+
+impl Default for Spot {
+    fn default() -> Self {
+        Spot { x: 0.5, y: 0.5, sx: 0.6, sy: 0.5, radius: 0.01, feather: 50.0, opacity: 100.0, mode: SpotMode::Heal }
+    }
+}
+
+impl Spot {
+    fn sanitized(self) -> Option<Self> {
+        let ok =
+            [self.x, self.y, self.sx, self.sy, self.radius, self.feather, self.opacity].iter().all(|v| v.is_finite());
+        ok.then(|| Spot {
+            x: self.x.clamp(-0.5, 1.5),
+            y: self.y.clamp(-0.5, 1.5),
+            sx: self.sx.clamp(-0.5, 1.5),
+            sy: self.sy.clamp(-0.5, 1.5),
+            radius: self.radius.clamp(0.0005, 0.25),
+            feather: self.feather.clamp(0.0, 100.0),
+            opacity: self.opacity.clamp(0.0, 100.0),
+            mode: self.mode,
+        })
     }
 }
 
@@ -644,6 +698,8 @@ impl EditParams {
         s.geometry = s.geometry.sanitized();
         s.lens_manual = s.lens_manual.sanitized();
         s.defringe = s.defringe.sanitized();
+        s.spots.truncate(MAX_SPOTS);
+        s.spots = std::mem::take(&mut s.spots).into_iter().filter_map(Spot::sanitized).collect();
         s.masks.truncate(MAX_MASKS);
         s.masks = std::mem::take(&mut s.masks).into_iter().map(Mask::into_sanitized).collect();
         s
