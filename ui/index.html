@@ -575,6 +575,40 @@
         </select>
       </label>
       <label class="check" title="Máy ảnh, ống kính, thông số chụp, ngày chụp (EXIF) và sao, nhãn màu (XMP)"><input type="checkbox" id="exp-metadata" /> Ghi thông tin chụp, sao, nhãn</label>
+      <div id="exp-name-row" class="exp-name">
+        <label class="field">Tên file
+          <input id="exp-name" type="text" spellcheck="false" placeholder="{name}" />
+        </label>
+        <div class="hint">Thẻ: {name} {seq} {seq:3} {date} {time} {year} {month} {day} {camera} {lens} {iso} {rating}. Ví dụ: <b id="exp-name-eg"></b></div>
+      </div>
+      <fieldset class="exp-wm">
+        <legend><label class="check"><input type="checkbox" id="wm-on" /> Watermark</label></legend>
+        <div id="wm-body">
+          <div class="exp-wm-grid">
+            <div>
+              <div class="tabs" id="wm-kind">
+                <button type="button" data-kind="text">Chữ</button>
+                <button type="button" data-kind="image">Ảnh</button>
+              </div>
+              <div id="wm-text-opts">
+                <input id="wm-text" type="text" placeholder="© Tên của bạn" spellcheck="false" />
+                <div class="field">Màu <span><input id="wm-color" type="color" value="#ffffff" /> <label class="check"><input type="checkbox" id="wm-shadow" /> Bóng đổ</label></span></div>
+                <div class="field">Phông <span class="wm-file"><span id="wm-font-name" class="hint-inline">Phông hệ thống</span> <button type="button" id="wm-font" class="link">Chọn…</button> <button type="button" id="wm-font-clear" class="link hidden">✕</button></span></div>
+              </div>
+              <div id="wm-image-opts" class="hidden">
+                <div class="field">Ảnh (PNG có nền trong suốt) <span class="wm-file"><span id="wm-image-name" class="hint-inline">Chưa chọn</span> <button type="button" id="wm-image" class="link">Chọn…</button></span></div>
+              </div>
+              <label class="field">Cỡ <span class="exp-q"><input id="wm-size" type="range" min="0.5" max="40" step="0.5" /> <span id="wm-size-val"></span></span></label>
+              <label class="field">Độ đậm <span class="exp-q"><input id="wm-opacity" type="range" min="5" max="100" step="1" /> <span id="wm-opacity-val"></span></span></label>
+              <label class="field">Lề <span class="exp-q"><input id="wm-margin" type="range" min="0" max="15" step="0.5" /> <span id="wm-margin-val"></span></span></label>
+            </div>
+            <div>
+              <div id="wm-anchor" class="wm-anchor" title="Vị trí"></div>
+              <canvas id="wm-preview" width="200" height="134" title="Xem trước vị trí và cỡ (gần đúng)"></canvas>
+            </div>
+          </div>
+        </div>
+      </fieldset>
       <div id="exp-hint" class="hint"></div>
       <div id="exp-progress" class="exp-progress hidden">
         <progress id="exp-bar" value="0" max="1"></progress>
@@ -589,7 +623,7 @@
 
   <script src="main.js"></script>
   <script src="masks.js"></script>
-    <script src="spots.js"></script>
+  <script src="spots.js"></script>
   <script src="library.js"></script>
   <script src="export.js"></script>
   <script src="settings.js"></script>

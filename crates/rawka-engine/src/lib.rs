@@ -31,6 +31,7 @@ pub mod sharpen;
 mod tiff;
 pub mod upright;
 pub mod vcopy;
+pub mod watermark;
 pub mod xmp;
 
 use denoise::NoiseSigma;

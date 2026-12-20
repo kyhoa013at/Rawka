@@ -23,3 +23,4 @@ log = "0.4"
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 flate2 = "1"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+ab_glyph = "0.2"

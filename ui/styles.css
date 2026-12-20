@@ -316,7 +316,7 @@ button.wide { width: 100%; }
 /* Hộp thoại Xuất */
 .export-dialog {
   background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
-  padding: 16px 18px; width: 380px; box-shadow: 0 10px 40px rgba(0, 0, 0, .5);
+  padding: 16px 18px; width: 540px; max-height: 92vh; overflow-y: auto; box-shadow: 0 10px 40px rgba(0, 0, 0, .5);
 }
 .export-dialog::backdrop { background: rgba(0, 0, 0, .45); }
 .export-dialog h2 { margin: 0; font-size: 15px; }
@@ -383,3 +383,22 @@ button.wide { width: 100%; }
 .lib-exif input, #kw-input, .col-list li input {
   background: #19191b; color: var(--text); border: 1px solid #4a4a50; border-radius: 4px; padding: 3px 6px; font: inherit; color-scheme: dark;
 }
+
+/* Xuất: tên file, watermark */
+.export-dialog input[type=text] { background: #19191b; color: var(--text); border: 1px solid #4a4a50; border-radius: 4px; padding: 4px 8px; font: inherit; }
+.exp-name input { flex: 1; margin-left: 12px; }
+.exp-wm { border: 1px solid #3a3a40; border-radius: 6px; margin: 14px 0 0; padding: 4px 12px 10px; }
+.exp-wm legend { padding: 0 4px; }
+.exp-wm legend .check { margin: 0; }
+.exp-wm-grid { display: grid; grid-template-columns: 1fr 200px; gap: 14px; align-items: start; }
+.exp-wm .tabs { margin: 6px 0 8px; }
+#wm-text { width: 100%; box-sizing: border-box; }
+#wm-color { width: 34px; height: 22px; padding: 0; border: 1px solid #4a4a50; background: none; vertical-align: middle; }
+.wm-file { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.wm-file .hint-inline { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-file button.link { float: none; }
+.wm-anchor { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; width: 96px; margin: 6px auto 10px; }
+.wm-anchor button { height: 22px; padding: 0; font-size: 10px; }
+.wm-anchor button.active { background: var(--accent); border-color: var(--accent); }
+#wm-preview { display: block; width: 200px; border-radius: 4px; background: #2a2a2e; }
+#wm-body.off { opacity: .4; pointer-events: none; }

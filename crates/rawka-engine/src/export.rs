@@ -16,6 +16,7 @@ use crate::pipeline::DevelopConstants;
 use crate::render::{self, Level, Region};
 use crate::sharpen::{self, Sharpen};
 use crate::tiff::{TiffWriter, ROWS_PER_STRIP};
+use crate::watermark::{expand_name, NameVars, Watermark};
 use crate::{EngineError, ExportSource, Result};
 use rawka_sys::{LinearImage, OutputSpace};
 use rayon::prelude::*;
@@ -93,7 +94,7 @@ impl OutputSharpen {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExportOptions {
     pub format: ExportFormat,
@@ -105,6 +106,9 @@ pub struct ExportOptions {
     pub output_sharpen: OutputSharpen,
     /// Ghi EXIF (máy, ống kính, thông số, ngày chụp) và XMP (sao, nhãn) vào file.
     pub metadata: bool,
+    pub watermark: Watermark,
+    /// Mẫu tên file khi xuất hàng loạt (xem `watermark::expand_name`).
+    pub name_template: String,
 }
 
 impl Default for ExportOptions {
@@ -116,6 +120,8 @@ impl Default for ExportOptions {
             long_edge: 0,
             output_sharpen: OutputSharpen::None,
             metadata: true,
+            watermark: Watermark::default(),
+            name_template: "{name}".into(),
         }
     }
 }
@@ -213,6 +219,7 @@ fn export_strips(
         ExportFormat::Tiff16 => Sink::Tiff(TiffWriter::create(out, tw, th)?, Vec::new()),
     };
     let row_vals = tw as usize * 3;
+    let wm = opts.watermark.render(tw, th)?;
     let out_sharp = opts.output_sharpen.settings();
     // Số hàng dư mỗi bên của dải cho làm nét đầu ra.
     let overlap = out_sharp.map_or(0, |s| s.margin() as u32);
@@ -245,6 +252,9 @@ fn export_strips(
         if let Some(s) = &out_sharp {
             sharpen::apply(&mut lin.data, tw as usize, (r1 - r0) as usize, s);
             lin.data.par_iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
+        }
+        if let Some(l) = &wm {
+            l.composite(&mut lin.data, tw as usize, r0 as i64);
         }
         let n = rows as usize * row_vals;
         let skip = (y0 - r0) as usize * row_vals;
@@ -297,13 +307,7 @@ fn export_strips(
 /// Đường dẫn chưa tồn tại trong `dir` (và chưa nằm trong `taken`) cho ảnh `raw`: `<tên>.<đuôi>`,
 /// trùng thì `<tên>-2.<đuôi>`... Bản sao ảo `ANH#2.CR3` -> `ANH_vc2.<đuôi>` (dấu `#` trong tên
 /// file gây lỗi khi đưa lên web).
-fn free_output_path(dir: &Path, raw: &Path, format: ExportFormat, taken: &HashSet<PathBuf>) -> PathBuf {
-    let mut stem = raw.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "anh".into());
-    if let Some((_, n)) = crate::vcopy::parse(raw) {
-        if let Some(i) = stem.rfind('#') {
-            stem = format!("{}_vc{n}", &stem[..i]);
-        }
-    }
+fn free_output_path(dir: &Path, stem: &str, format: ExportFormat, taken: &HashSet<PathBuf>) -> PathBuf {
     let ext = format.extension();
     let mut out = dir.join(format!("{stem}.{ext}"));
     let mut k = 2;
@@ -316,7 +320,7 @@ fn free_output_path(dir: &Path, raw: &Path, format: ExportFormat, taken: &HashSe
 
 /// Đường dẫn chưa tồn tại trong `dir` cho ảnh `raw`.
 pub fn unique_output_path(dir: &Path, raw: &Path, format: ExportFormat) -> PathBuf {
-    free_output_path(dir, raw, format, &HashSet::new())
+    free_output_path(dir, &NameVars::for_raw(raw, 1).name, format, &HashSet::new())
 }
 
 /// Xuất một file RAW theo tham số trong sidecar của nó (không có sidecar thì mặc định) ra `out`,
@@ -371,10 +375,13 @@ pub fn export_batch(
 ) -> BatchOutcome {
     // Chọn tên trước, tuần tự: hai luồng không thể cùng chọn một tên.
     let mut taken = HashSet::new();
+    let template = if opts.name_template.trim().is_empty() { "{name}" } else { opts.name_template.as_str() };
     let outs: Vec<PathBuf> = paths
         .iter()
-        .map(|p| {
-            let o = free_output_path(out_dir, p, opts.format, &taken);
+        .enumerate()
+        .map(|(i, p)| {
+            let stem = expand_name(template, &NameVars::for_raw(p, i + 1));
+            let o = free_output_path(out_dir, &stem, opts.format, &taken);
             taken.insert(o.clone());
             o
         })
@@ -516,9 +523,9 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 3);
         assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1, "chỉ còn file có sẵn");
         let mut taken = HashSet::new();
-        let a = free_output_path(&out, &paths[0], ExportFormat::Jpeg, &taken);
+        let a = free_output_path(&out, "A", ExportFormat::Jpeg, &taken);
         taken.insert(a.clone());
-        let b = free_output_path(&out, &paths[1], ExportFormat::Jpeg, &taken);
+        let b = free_output_path(&out, "A", ExportFormat::Jpeg, &taken);
         assert_eq!((a.file_name().unwrap(), b.file_name().unwrap()), ("A-2.jpg".as_ref(), "A-3.jpg".as_ref()));
         // Huỷ trước khi bắt đầu: không ảnh nào được xử lý.
         let r = export_batch(&paths, &out, &ExportOptions::default(), 2, &AtomicBool::new(true), |_, _| {});

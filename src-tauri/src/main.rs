@@ -377,6 +377,15 @@ async fn export_image(
     .await
 }
 
+/// Ảnh watermark thu nhỏ (PNG) cho xem trước trong hộp thoại Xuất.
+#[tauri::command]
+async fn watermark_preview(path: String) -> Result<Response, String> {
+    blocking(move || {
+        rawka_engine::watermark::preview_png(std::path::Path::new(&path)).map(Response::new).map_err(|e| e.to_string())
+    })
+    .await
+}
+
 /// Cờ huỷ xuất hàng loạt (kiểm tra trước mỗi ảnh).
 static EXPORT_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -766,6 +775,7 @@ fn main() {
             set_profile_dirs,
             list_profiles,
             export_batch,
+            watermark_preview,
             cancel_export,
             library_home,
             library_scan,

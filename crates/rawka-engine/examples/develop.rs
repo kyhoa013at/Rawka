@@ -7,7 +7,7 @@
 //!       [--tiff] [--space srgb|display_p3|adobe_rgb|pro_photo] [--long-edge 2048] [--quality 92]
 //!       [--kelvin 5500] [--vibrance N] [--saturation N] [--hue-preserve 0..100] [--sharpen 0..150]
 //!       [--sharpen-radius 0.5..3] [--sharpen-masking 0..100] [--out-sharpen low|standard|high]
-//!       [--no-metadata] [--learn MAU.jpg | --learn-camera] [--params '{"clarity":40}' | thamso.json] [--upright auto|level|vertical|full]
+//!       [--no-metadata] [--learn MAU.jpg | --learn-camera] [--params '{"clarity":40}' | thamso.json] [--upright auto|level|vertical|full] [--export-opts '{"watermark":{...}}']
 use rawka_engine::{
     params::{CropRect, DemosaicMethod, EditParams},
     Engine,
@@ -163,6 +163,18 @@ fn main() {
                 match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text) {
                     Ok(m) => p = rawka_engine::presets::merge(&p, &m),
                     Err(e) => eprintln!("--params không đọc được: {e}"),
+                }
+                i += 1;
+            }
+            "--export-opts" => {
+                // JSON của ExportOptions (vd. watermark), gộp vào giá trị hiện có.
+                if let Some(v) = rest.get(i + 1) {
+                    let mut cur = serde_json::to_value(&opts).unwrap();
+                    if let (Some(o), Ok(serde_json::Value::Object(n))) = (cur.as_object_mut(), serde_json::from_str(v))
+                    {
+                        o.extend(n);
+                    }
+                    opts = serde_json::from_value(cur).unwrap_or(opts);
                 }
                 i += 1;
             }
