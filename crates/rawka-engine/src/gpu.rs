@@ -85,6 +85,10 @@ pub struct GpuDevelop {
 impl GpuDevelop {
     /// Khởi tạo GPU. Trả `None` nếu máy không có adapter phù hợp (dùng CPU thay thế).
     pub fn new() -> Option<Self> {
+        // Tạo nhiều thiết bị Vulkan cùng lúc (các bài kiểm thử chạy song song) làm một số trình
+        // điều khiển lỗi bộ nhớ (thấy ở set_debug_utils_object_name): tạo lần lượt.
+        static CREATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _g = CREATE.lock().unwrap_or_else(|e| e.into_inner());
         pollster::block_on(Self::new_async())
     }
 

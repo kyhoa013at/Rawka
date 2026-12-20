@@ -485,6 +485,10 @@
           <button id="lib-vcopy" disabled title="Tạo bản sao ảo của ảnh đang chọn chính: một bộ chỉnh sửa độc lập cho cùng file RAW (Ctrl+')">Tạo bản sao ảo</button>
           <button id="lib-vdel" disabled title="Xoá bản sao ảo đang chọn (chỉ xoá chỉnh sửa của nó, file RAW gốc giữ nguyên)">Xoá bản sao</button>
         </div>
+        <div class="lib-settings">
+          <button id="lib-hdr" disabled title="Gộp 2–9 ảnh chụp bù trừ sáng (cùng khung) thành một DNG dải tương phản rộng">Ghép HDR…</button>
+          <button id="lib-pano" disabled title="Ghép các ảnh chụp xoay máy (chồng nhau 25–50%) thành một DNG panorama">Ghép panorama…</button>
+        </div>
         <button id="lib-export" class="wide" disabled title="Xuất các ảnh đã chọn theo chỉnh sửa đã lưu (Ctrl+Shift+E)">Xuất ảnh đã chọn…</button>
         <div class="lib-settings">
           <select id="col-add" disabled title="Thêm các ảnh đã chọn vào bộ sưu tập"><option value="">Thêm vào bộ sưu tập…</option></select>
@@ -539,6 +543,39 @@
       <div class="exp-actions">
         <button type="button" id="copy-cancel">Huỷ</button>
         <button type="button" id="copy-ok" class="primary">Sao chép</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="merge-dialog" class="export-dialog">
+    <form onsubmit="return false">
+      <h2 id="merge-title">Ghép ảnh</h2>
+      <div id="merge-sub" class="hint"></div>
+      <div id="merge-hdr-opts" class="copy-groups">
+        <label class="check" title="Bù lệch khi chụp cầm tay (dịch chuyển)"><input type="checkbox" id="merge-align" checked /> Tự căn chỉnh</label>
+        <label class="check" title="Vật chuyển động giữa các khung (người, lá cây, nước) lấy theo một khung để không bị bóng mờ"><input type="checkbox" id="merge-deghost" checked /> Khử bóng ma</label>
+      </div>
+      <div id="merge-pano-opts">
+        <label class="field">Phép chiếu
+          <select id="merge-proj">
+            <option value="cylindrical">Trụ (quét ngang, mặc định)</option>
+            <option value="spherical">Cầu (góc rất rộng, nhiều hàng)</option>
+            <option value="perspective">Phối cảnh (giữ đường thẳng, góc hẹp)</option>
+          </select>
+        </label>
+        <div class="copy-groups">
+          <label class="check"><input type="checkbox" id="merge-crop" checked /> Tự cắt bỏ viền trống</label>
+          <label class="check" title="Sửa méo và tối góc theo hồ sơ Lensfun trước khi ghép (nên bật)"><input type="checkbox" id="merge-lens" checked /> Sửa ống kính trước khi ghép</label>
+        </div>
+      </div>
+      <div id="merge-hint" class="hint"></div>
+      <div id="merge-progress" class="exp-progress hidden">
+        <progress id="merge-bar" value="0" max="1"></progress>
+        <div id="merge-status" class="hint"></div>
+      </div>
+      <div class="exp-actions">
+        <button type="button" id="merge-cancel">Huỷ</button>
+        <button type="button" id="merge-go" class="primary">Ghép</button>
       </div>
     </form>
   </dialog>
@@ -629,5 +666,6 @@
   <script src="settings.js"></script>
   <script src="snapshots.js"></script>
   <script src="grading.js"></script>
+  <script src="merge.js"></script>
 </body>
 </html>

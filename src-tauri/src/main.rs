@@ -16,7 +16,7 @@ use rawka_engine::{
     vcopy, Engine, LensStatus, OpenInfo, PreviewFrame,
 };
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::ipc::Response;
 use tauri::{Emitter, Manager, State};
@@ -444,6 +444,65 @@ fn cancel_export() {
     EXPORT_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
+// ---------- Gộp ảnh (HDR, panorama) ----------
+
+static MERGE_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[derive(Clone, Serialize)]
+struct MergeProgress {
+    step: String,
+    frac: f32,
+}
+
+/// Gộp các ảnh đã chọn thành một DNG cạnh ảnh đầu tiên (`kind`: "hdr" | "panorama"), kèm
+/// sidecar chỉnh sẵn. Phát sự kiện "merge-progress"; thêm file mới vào danh mục.
+#[tauri::command]
+async fn merge_photos(
+    kind: String,
+    paths: Vec<String>,
+    hdr: Option<rawka_engine::merge::HdrOptions>,
+    pano: Option<rawka_engine::merge::PanoOptions>,
+    app: tauri::AppHandle,
+    cat: State<'_, SharedCatalog>,
+) -> Result<rawka_engine::merge::MergeResult, String> {
+    use rawka_engine::merge;
+    use std::sync::atomic::Ordering;
+    MERGE_CANCEL.store(false, Ordering::SeqCst);
+    let cat = Arc::clone(&cat);
+    blocking(move || {
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        let first = paths.first().ok_or("chưa chọn ảnh")?;
+        let report = |step: &str, frac: f32| {
+            let _ = app.emit("merge-progress", MergeProgress { step: step.into(), frac });
+        };
+        let prog = merge::Progress { cancel: &MERGE_CANCEL, report: &report };
+        let r = match kind.as_str() {
+            "hdr" => {
+                let out = merge::output_path(first, "HDR");
+                merge::merge_hdr(&paths, hdr.unwrap_or_default(), &out, &prog)
+            }
+            "panorama" => {
+                let out = merge::output_path(first, "Pano");
+                merge::merge_panorama(&paths, pano.unwrap_or_default(), &out, &prog)
+            }
+            _ => return Err(format!("kiểu gộp không hỗ trợ: {kind}")),
+        }
+        .map_err(|e| e.to_string())?;
+        if let Ok(mut c) = cat.lock() {
+            if let Err(e) = c.add_beside(Path::new(&r.path), first) {
+                log::warn!("không thêm được {} vào danh mục: {e}", r.path);
+            }
+        }
+        Ok(r)
+    })
+    .await
+}
+
+#[tauri::command]
+fn cancel_merge() {
+    MERGE_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 // ---------- Thư viện ảnh ----------
 
 /// Thư mục mở mặc định của thư viện: thư mục Ảnh của người dùng, không có thì thư mục nhà.
@@ -777,6 +836,8 @@ fn main() {
             export_batch,
             watermark_preview,
             cancel_export,
+            merge_photos,
+            cancel_merge,
             library_home,
             library_scan,
             library_thumb,

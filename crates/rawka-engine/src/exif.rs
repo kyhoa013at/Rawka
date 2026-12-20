@@ -33,6 +33,11 @@ pub enum Val {
     Bytes(Vec<u8>),
     /// Kiểu UNDEFINED (7), vd. ExifVersion.
     Undefined(Vec<u8>),
+    Shorts(Vec<u16>),
+    Longs(Vec<u32>),
+    Rationals(Vec<(u32, u32)>),
+    /// Kiểu SRATIONAL (10), vd. ColorMatrix1 của DNG.
+    SRationals(Vec<(i32, i32)>),
 }
 
 impl Val {
@@ -42,8 +47,11 @@ impl Val {
             Val::Ascii(_) => 2,
             Val::Short(_) => 3,
             Val::Long(_) => 4,
-            Val::Rational(..) => 5,
+            Val::Rational(..) | Val::Rationals(_) => 5,
             Val::Undefined(_) => 7,
+            Val::Shorts(_) => 3,
+            Val::Longs(_) => 4,
+            Val::SRationals(_) => 10,
         }
     }
 
@@ -58,6 +66,14 @@ impl Val {
             Val::Long(v) => (1, v.to_le_bytes().to_vec()),
             Val::Rational(n, d) => (1, [n.to_le_bytes(), d.to_le_bytes()].concat()),
             Val::Bytes(b) | Val::Undefined(b) => (b.len() as u32, b.clone()),
+            Val::Shorts(v) => (v.len() as u32, v.iter().flat_map(|x| x.to_le_bytes()).collect()),
+            Val::Longs(v) => (v.len() as u32, v.iter().flat_map(|x| x.to_le_bytes()).collect()),
+            Val::Rationals(v) => {
+                (v.len() as u32, v.iter().flat_map(|(n, d)| [n.to_le_bytes(), d.to_le_bytes()].concat()).collect())
+            }
+            Val::SRationals(v) => {
+                (v.len() as u32, v.iter().flat_map(|(n, d)| [n.to_le_bytes(), d.to_le_bytes()].concat()).collect())
+            }
         }
     }
 }

@@ -618,6 +618,8 @@ window.Library = (() => {
     $('lib-sync').disabled = !(lib.focus && lib.selected.size > 1 && lib.selected.has(lib.focus));
     $('lib-sync').textContent = lib.selected.size > 1 ? `Đồng bộ ${lib.selected.size - 1} ảnh…` : 'Đồng bộ thiết lập…';
     $('lib-paste').disabled = !n || !(window.Settings && Settings.hasClip());
+    $('lib-hdr').disabled = lib.selected.size < 2;
+    $('lib-pano').disabled = lib.selected.size < 2;
   }
 
   function resetDelete() {
@@ -1193,6 +1195,8 @@ window.Library = (() => {
   $('lib-sync').onclick = () => Settings.sync(lib.focus, [...lib.selected]);
   $('lib-paste').onclick = () => Settings.paste(targets());
   $('lib-vcopy').onclick = createCopy;
+  $('lib-hdr').onclick = () => window.Merger && Merger.open('hdr', [...lib.selected]);
+  $('lib-pano').onclick = () => window.Merger && Merger.open('panorama', [...lib.selected]);
   $('lib-vdel').onclick = deleteCopy;
 
   return {

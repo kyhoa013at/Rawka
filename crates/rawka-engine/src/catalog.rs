@@ -430,6 +430,21 @@ impl Catalog {
         Ok(())
     }
 
+    /// Thêm file mới (vd. ảnh gộp HDR/panorama) vào cùng gốc với `sibling`. Không làm gì nếu
+    /// `sibling` không thuộc catalog.
+    pub fn add_beside(&mut self, new: &Path, sibling: &Path) -> Result<()> {
+        let key = sibling.to_string_lossy().into_owned();
+        let root: Option<String> =
+            self.conn.query_row("SELECT root FROM photos WHERE path = ?1", params![key], |r| r.get(0)).ok();
+        let Some(root) = root else { return Ok(()) };
+        let md = std::fs::metadata(new)?;
+        let row = read_row(new, md.len(), mtime(new));
+        let tx = self.conn.transaction()?;
+        Self::upsert(&tx, &root, std::slice::from_ref(&row))?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Ảnh trong catalog (`root`: chỉ một gốc), sắp theo thư mục rồi tên.
     pub fn photos(&self, root: Option<&str>) -> Result<Vec<CatalogPhoto>> {
         let sql = format!("SELECT {PHOTO_COLS} FROM photos WHERE (?1 IS NULL OR root = ?1) ORDER BY folder, file_name");
