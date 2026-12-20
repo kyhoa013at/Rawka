@@ -135,6 +135,10 @@ pub struct EditParams {
     pub grading: ColorGrading,
     /// Hiệu chỉnh màu máy (Calibration): sắc độ/bão hoà của ba màu cơ bản, tint vùng tối.
     pub calibration: Calibration,
+    /// Làm tối/sáng góc sau khi cắt (theo khung ảnh đầu ra).
+    pub vignette: PostVignette,
+    /// Hạt film.
+    pub grain: Grain,
     /// Giữ sắc độ khi nén tông sigmoid (0..100). 0 = áp sigmoid từng kênh như trước (màu rất sáng
     /// ngả về vàng/lơ), 100 = giữ nguyên sắc độ theo từng điểm ảnh. Sidecar cũ không có trường này
     /// thì là 0 (ảnh đã chỉnh giữ nguyên); ảnh mới mặc định 100.
@@ -192,6 +196,8 @@ impl Default for EditParams {
             dehaze: 0.0,
             grading: ColorGrading::default(),
             calibration: Calibration::default(),
+            vignette: PostVignette::default(),
+            grain: Grain::default(),
             hue_preserve: 100.0,
             sharpen: SHARPEN_DEFAULT,
             sharpen_radius: default_sharpen_radius(),
@@ -321,6 +327,66 @@ impl Calibration {
     }
 }
 
+/// Làm tối góc sau khi cắt (Lightroom "Post-Crop Vignetting").
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PostVignette {
+    /// -100..+100: âm = tối góc, dương = sáng góc.
+    pub amount: f32,
+    /// 0..100: khoảng cách từ tâm nơi bắt đầu tối.
+    pub midpoint: f32,
+    /// -100..+100: âm = vuông hơn, 0 = elip theo khung, + = tròn.
+    pub roundness: f32,
+    /// 0..100: độ mềm của vùng chuyển.
+    pub feather: f32,
+    /// 0..100: giữ vùng sáng (chỗ rất sáng tối đi ít hơn).
+    pub highlights: f32,
+}
+
+impl Default for PostVignette {
+    fn default() -> Self {
+        PostVignette { amount: 0.0, midpoint: 50.0, roundness: 0.0, feather: 50.0, highlights: 0.0 }
+    }
+}
+
+impl PostVignette {
+    fn sanitized(self) -> Self {
+        let f = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        PostVignette {
+            amount: f(self.amount, -100.0, 100.0, 0.0),
+            midpoint: f(self.midpoint, 0.0, 100.0, 50.0),
+            roundness: f(self.roundness, -100.0, 100.0, 0.0),
+            feather: f(self.feather, 0.0, 100.0, 50.0),
+            highlights: f(self.highlights, 0.0, 100.0, 0.0),
+        }
+    }
+}
+
+/// Hạt film.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Grain {
+    /// 0..100
+    pub amount: f32,
+    /// 0..100: cỡ hạt.
+    pub size: f32,
+    /// 0..100: độ thô (trộn thêm hạt nhỏ hơn, kém đều).
+    pub roughness: f32,
+}
+
+impl Default for Grain {
+    fn default() -> Self {
+        Grain { amount: 0.0, size: 25.0, roughness: 50.0 }
+    }
+}
+
+impl Grain {
+    fn sanitized(self) -> Self {
+        let f = |v: f32, d: f32| if v.is_finite() { v.clamp(0.0, 100.0) } else { d };
+        Grain { amount: f(self.amount, 0.0), size: f(self.size, 25.0), roughness: f(self.roughness, 50.0) }
+    }
+}
+
 /// Lượng làm nét mặc định cho ảnh mới (giống mặc định của các trình RAW khác).
 pub const SHARPEN_DEFAULT: f32 = 40.0;
 
@@ -437,6 +503,8 @@ impl EditParams {
         s.curve = s.curve.sanitized();
         s.grading = s.grading.sanitized();
         s.calibration = s.calibration.sanitized();
+        s.vignette = s.vignette.sanitized();
+        s.grain = s.grain.sanitized();
         s.hue_preserve = c(s.hue_preserve, 0.0, 100.0);
         s.sharpen = c(s.sharpen, 0.0, 150.0);
         s.sharpen_radius = if s.sharpen_radius.is_finite() { s.sharpen_radius.clamp(0.5, 3.0) } else { 1.0 };

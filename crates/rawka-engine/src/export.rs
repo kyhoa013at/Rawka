@@ -204,7 +204,7 @@ fn export_strips(
         Level { img: full, factor: 1.0, noise: src.noise, airlight: src.airlight }
     };
 
-    let consts = DevelopConstants::from_sanitized(&p);
+    let mut consts = DevelopConstants::from_sanitized(&p);
     let gm = geometry::GeomMap::new(full.width, full.height, &p.geometry);
     let locals = Locals::new(&p.masks, full.width, full.height, &src.mask_rasters, None);
 
@@ -223,10 +223,14 @@ fn export_strips(
         let ry = r0 as f64 / scale;
         let region = Region { x: 0.0, y: ry, out_w: tw, out_h: r1 - r0, scale };
         let mut lin = render::render_linear(&lvl, full.width, full.height, &src.meta, &p, region)?;
+        consts.place_effects(ow, oh, 0.0, ry, 1.0 / scale);
+        let consts = &consts;
         if locals.is_empty() {
-            lin.data.par_chunks_mut(3).for_each(|px| {
-                let d = consts.apply([px[0], px[1], px[2]]);
-                px.copy_from_slice(&d);
+            lin.data.par_chunks_mut(row_vals).enumerate().for_each(|(j, row)| {
+                for (i, px) in row.chunks_mut(3).enumerate() {
+                    let d = consts.effects_at(consts.apply([px[0], px[1], px[2]]), i, j);
+                    px.copy_from_slice(&d);
+                }
             });
         } else {
             let map = PixelMap::for_region(&gm, 0.0, ry, scale);
@@ -234,7 +238,7 @@ fn export_strips(
                 for (i, px) in row.chunks_mut(3).enumerate() {
                     let (sx, sy) = map.at(i, j);
                     let (d, _) = consts.apply_local([px[0], px[1], px[2]], &locals, sx, sy);
-                    px.copy_from_slice(&d);
+                    px.copy_from_slice(&consts.effects_at(d, i, j));
                 }
             });
         }

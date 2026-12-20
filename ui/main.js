@@ -36,6 +36,8 @@ const DEFAULTS = Object.freeze({
     highlights: { hue: 0, saturation: 0, luminance: 0 }, global: { hue: 0, saturation: 0, luminance: 0 },
     blending: 50, balance: 0,
   },
+  vignette: { amount: 0, midpoint: 50, roundness: 0, feather: 50, highlights: 0 },
+  grain: { amount: 0, size: 25, roughness: 50 },
   calibration: { shadow_tint: 0, red_hue: 0, red_saturation: 0, green_hue: 0, green_saturation: 0, blue_hue: 0, blue_saturation: 0 },
   // Làm nét (khớp params::SHARPEN_DEFAULT).
   sharpen: 40, sharpen_radius: 1, sharpen_masking: 0,
@@ -1228,6 +1230,7 @@ const GROUPS = {
   wb: ['temperature', 'tint'],
   detail: ['nr_luma', 'nr_chroma', 'demosaic', 'highlight_reconstruction', 'sharpen', 'sharpen_radius', 'sharpen_masking'],
   lens: ['lens_correction', 'lens_distortion', 'lens_tca', 'lens_vignetting'],
+  effects: ['vignette', 'grain'],
   geometry: ['geometry'],
   // Mặt nạ gắn với từng ảnh: không lưu vào preset.
   masks: ['masks'],
@@ -1687,6 +1690,13 @@ $('btn-reset').onclick = () => {
   syncControls();
   requestRender();
   commit('Đặt lại tất cả');
+};
+$('effects-reset').onclick = () => {
+  if (!state.info) return;
+  state.params = { ...state.params, vignette: clone(DEFAULTS.vignette), grain: clone(DEFAULTS.grain) };
+  syncControls();
+  requestRender();
+  commit('Đặt lại hiệu ứng');
 };
 $('lens').onchange = (e) => {
   state.params.lens_correction = e.target.checked;

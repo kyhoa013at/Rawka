@@ -546,6 +546,8 @@ pub struct DevelopConstants {
     pub tone_lut: Option<Vec<f32>>,
     /// HSL; `None` = bỏ qua.
     pub hsl: Option<HslConstants>,
+    /// Làm tối góc sau cắt, hạt film. Chỉ áp khi đã `place_effects` (cần kích thước đầu ra).
+    pub effects: Option<crate::effects::Effects>,
 }
 
 impl DevelopConstants {
@@ -591,6 +593,23 @@ impl DevelopConstants {
             hue_preserve: p.hue_preserve / 100.0,
             tone_lut,
             hsl,
+            effects: crate::effects::Effects::new(p),
+        }
+    }
+
+    /// Đặt kích thước ảnh đầu ra và ánh xạ điểm kết quả cho hiệu ứng (xem `Effects::place`).
+    pub fn place_effects(&mut self, ow: u32, oh: u32, x0: f64, y0: f64, step: f64) {
+        if let Some(e) = self.effects.as_mut() {
+            e.place(ow, oh, x0, y0, step);
+        }
+    }
+
+    /// Hiệu ứng đã đặt chỗ (nếu có) cho điểm kết quả (i, j).
+    #[inline]
+    pub fn effects_at(&self, d: [f32; 3], i: usize, j: usize) -> [f32; 3] {
+        match &self.effects {
+            Some(e) if e.is_placed() => e.apply(d, i, j),
+            _ => d,
         }
     }
 
@@ -767,6 +786,7 @@ pub fn render_rgba8_cpu_into(
                 }
                 None => (c.apply([s[0], s[1], s[2]]), 0.0),
             };
+            let d = c.effects_at(d, i, j);
             let a = ov * OVERLAY_ALPHA;
             for k in 0..3 {
                 let mut lin = to_srgb[k][0] * d[0] + to_srgb[k][1] * d[1] + to_srgb[k][2] * d[2];

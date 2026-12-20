@@ -48,6 +48,7 @@
             <label class="check"><input type="checkbox" data-group="tone" checked /> Tông &amp; màu</label>
             <label class="check"><input type="checkbox" data-group="detail" checked /> Giảm nhiễu &amp; demosaic</label>
             <label class="check"><input type="checkbox" data-group="lens" checked /> Ống kính</label>
+            <label class="check"><input type="checkbox" data-group="effects" checked /> Hiệu ứng</label>
             <label class="check"><input type="checkbox" data-group="geometry" /> Cắt &amp; xoay</label>
           </div>
           <div class="row-buttons">
@@ -272,6 +273,20 @@
         <div class="slider compact grad" data-key="calibration.blue_saturation" data-min="-100" data-max="100" data-step="1" data-label="Bão hoà" data-history="Lam cơ bản: bão hoà" style="--track: linear-gradient(90deg, #808080, #3a6fe0)"></div>
         <div class="hint">Đổi màu cơ bản của máy ảnh cho mọi màu trong ảnh (áp trước cân bằng trắng).</div>
       </section>
+      <section class="card" id="effects-card">
+        <h3>Hiệu ứng <button id="effects-reset" class="link">Đặt lại</button></h3>
+        <div class="group-label">Làm tối góc sau khi cắt</div>
+        <div class="slider" data-key="vignette.amount" data-min="-100" data-max="100" data-step="1" data-label="Lượng" data-history="Tối góc" title="Âm: tối góc; dương: sáng góc. Theo khung ảnh sau khi cắt."></div>
+        <div class="slider compact" data-key="vignette.midpoint" data-min="0" data-max="100" data-step="1" data-label="Điểm giữa" data-history="Tối góc: điểm giữa"></div>
+        <div class="slider compact" data-key="vignette.roundness" data-min="-100" data-max="100" data-step="1" data-label="Độ tròn" data-history="Tối góc: độ tròn"></div>
+        <div class="slider compact" data-key="vignette.feather" data-min="0" data-max="100" data-step="1" data-label="Độ mềm" data-history="Tối góc: độ mềm"></div>
+        <div class="slider compact" data-key="vignette.highlights" data-min="0" data-max="100" data-step="1" data-label="Giữ vùng sáng" data-history="Tối góc: giữ vùng sáng" title="Chỗ rất sáng (đèn, trời) tối đi ít hơn"></div>
+        <div class="group-label">Hạt film</div>
+        <div class="slider" data-key="grain.amount" data-min="0" data-max="100" data-step="1" data-label="Lượng" data-history="Hạt film"></div>
+        <div class="slider compact" data-key="grain.size" data-min="0" data-max="100" data-step="1" data-label="Cỡ hạt" data-history="Hạt film: cỡ hạt"></div>
+        <div class="slider compact" data-key="grain.roughness" data-min="0" data-max="100" data-step="1" data-label="Độ thô" data-history="Hạt film: độ thô"></div>
+        <div class="hint">Hạt film nhìn đúng nhất ở 100% (phím 1).</div>
+      </section>
       <section class="card" id="crop-card">
         <h3>Cắt &amp; xoay <button id="btn-crop-reset" class="link">Đặt lại</button></h3>
         <div class="row-buttons">
@@ -434,6 +449,7 @@
         <label class="check"><input type="checkbox" data-group="tone" /> Tông &amp; màu (phơi sáng, đường cong, HSL, hồ sơ màu…)</label>
         <label class="check"><input type="checkbox" data-group="detail" /> Chi tiết (độ nét, giảm nhiễu, demosaic, vùng cháy)</label>
         <label class="check"><input type="checkbox" data-group="lens" /> Ống kính</label>
+        <label class="check"><input type="checkbox" data-group="effects" /> Hiệu ứng (tối góc, hạt film)</label>
         <label class="check"><input type="checkbox" data-group="geometry" /> Cắt &amp; xoay</label>
         <label class="check"><input type="checkbox" data-group="masks" /> Mặt nạ (thay toàn bộ mặt nạ của ảnh đích)</label>
       </div>

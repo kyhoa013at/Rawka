@@ -44,6 +44,8 @@ struct Params {
     // Color Grading (khớp HslConstants::grade): 0..3 = (Δa, Δb, ΔL) vùng tối/trung tính/sáng/toàn ảnh,
     // 4 = (tâm, nửa độ rộng, bật, -)
     grade: array<vec4<f32>, 5>,
+    // Hiệu ứng (khớp effects.rs): 0 vig, 1 vig2, 2 grain, 3 out, 4 map
+    fx: array<vec4<f32>, 5>,
     // Ánh xạ điểm ảnh (i, j) -> điểm ảnh nguồn: aff0 = (p0.x, p0.y, di.x, di.y),
     // aff1 = (dj.x, dj.y, rộng nguồn, cao nguồn)
     aff0: vec4<f32>,
@@ -300,6 +302,80 @@ fn finish(v: vec3<f32>) -> vec3<f32> {
     return d;
 }
 
+// ----- Hiệu ứng sau cắt (khớp effects.rs) -----
+fn hash2(x: u32, y: u32) -> f32 {
+    var h = (x * 0x8da6b343u) ^ (y * 0xd8163841u);
+    h ^= h >> 16u;
+    h *= 0x7feb352du;
+    h ^= h >> 15u;
+    h *= 0x846ca68bu;
+    h ^= h >> 16u;
+    return f32(h >> 8u) / 16777215.0 * 2.0 - 1.0;
+}
+
+fn value_noise(x: f32, y: f32) -> f32 {
+    let fx0 = floor(max(x, 0.0));
+    let fy0 = floor(max(y, 0.0));
+    let xi = u32(fx0);
+    let yi = u32(fy0);
+    let tx = x - fx0;
+    let ty = y - fy0;
+    let sx = tx * tx * (3.0 - 2.0 * tx);
+    let sy = ty * ty * (3.0 - 2.0 * ty);
+    let a = hash2(xi, yi);
+    let b = hash2(xi + 1u, yi);
+    let c = hash2(xi, yi + 1u);
+    let e = hash2(xi + 1u, yi + 1u);
+    let top = a + (b - a) * sx;
+    let bot = c + (e - c) * sx;
+    return top + (bot - top) * sy;
+}
+
+fn effects(d0: vec3<f32>, i: u32, j: u32) -> vec3<f32> {
+    var d = d0;
+    let vig = params.fx[0];
+    let vig2 = params.fx[1];
+    let gr = params.fx[2];
+    let o = params.fx[3];
+    let mp = params.fx[4];
+    let ox = mp.x + f32(i) * mp.z;
+    let oy = mp.y + f32(j) * mp.z;
+    if (vig.x != 0.0) {
+        let u = (ox / o.x - 0.5) * 2.0;
+        let v = (oy / o.y - 0.5) * 2.0;
+        let cu = u * o.x / (2.0 * o.z) * sqrt(2.0);
+        let cv = v * o.y / (2.0 * o.z) * sqrt(2.0);
+        let x = abs(u + (cu - u) * vig2.x);
+        let y = abs(v + (cv - v) * vig2.x);
+        let n = vig.w;
+        let dist = pow(pow(x, n) + pow(y, n), 1.0 / n) * sqrt(2.0) / pow(2.0, 1.0 / n);
+        let t = smoothstep(vig.y, vig.y + vig.z, dist);
+        var a = vig.x * t;
+        if (a < 0.0 && vig2.y > 0.0) {
+            let yl = dot(d, LUMA);
+            a *= 1.0 - vig2.y * smoothstep(0.35, 0.9, pow(max(yl, 0.0), 1.0 / 2.2));
+        }
+        if (a < 0.0) {
+            d = d * (1.0 + a);
+        } else {
+            d = d + (1.0 - d) * a;
+        }
+    }
+    if (gr.x > 0.0) {
+        let cs = gr.y;
+        let n1 = value_noise(ox / cs, oy / cs);
+        let fine = cs * 0.5;
+        let n2 = value_noise(ox / fine + 17.31, oy / fine + 5.17);
+        let nn = (n1 * (1.0 - 0.6 * gr.z) + n2 * 0.6 * gr.z) * 1.6;
+        let amp = gr.x * min(cs / mp.z, 1.0);
+        let p = pow(clamp(d, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+        let yl = dot(p, LUMA);
+        let k = amp * nn * (0.25 + 3.0 * yl * (1.0 - yl));
+        d = pow(clamp(p + k, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(2.2));
+    }
+    return d;
+}
+
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let idx = gid.y * params.dims.y + gid.x;
@@ -335,6 +411,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let a = display_adjust(d, mk.disp);
             d = d + (a - d) * w[k];
         }
+    }
+    if ((params.dims.w & 4u) != 0u) {
+        d = effects(d, idx % params.ldims.x, idx / params.ldims.x);
     }
     var s = REC2020_TO_SRGB * d;
     if (params.ldims.z > 0u) {

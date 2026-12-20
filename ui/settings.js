@@ -11,8 +11,8 @@ window.Settings = (() => {
   const CLIP_KEY = 'rawka.settings.clipboard';
   const GROUPS_KEY = 'rawka.settings.groups';
   // Mặc định như Lightroom: không chép cắt/xoay và mặt nạ (gắn với bố cục từng ảnh).
-  const DEFAULT_GROUPS = ['wb', 'tone', 'detail', 'lens'];
-  const GROUP_NAMES = { wb: 'cân trắng', tone: 'tông & màu', detail: 'chi tiết', lens: 'ống kính', geometry: 'cắt & xoay', masks: 'mặt nạ' };
+  const DEFAULT_GROUPS = ['wb', 'tone', 'detail', 'lens', 'effects'];
+  const GROUP_NAMES = { wb: 'cân trắng', tone: 'tông & màu', detail: 'chi tiết', lens: 'ống kính', effects: 'hiệu ứng', geometry: 'cắt & xoay', masks: 'mặt nạ' };
 
   let clip = null; // { params, groups, source }
   let previous = null; // tham số đầy đủ (trừ mặt nạ) của ảnh vừa rời

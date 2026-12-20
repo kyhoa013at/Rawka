@@ -11,6 +11,7 @@ pub mod catalog;
 pub mod colormatch;
 pub mod dcp;
 pub mod denoise;
+pub mod effects;
 pub mod exif;
 pub mod export;
 pub mod filters;
@@ -557,8 +558,10 @@ impl Engine {
                 img
             }
         };
-        let consts = DevelopConstants::from_sanitized(&p);
+        let mut consts = DevelopConstants::from_sanitized(&p);
         let (fw, fh) = (s.full.width, s.full.height);
+        let (ow, oh) = geometry::output_dims(fw, fh, &p.geometry);
+        consts.place_effects(ow, oh, 0.0, 0.0, ow as f64 / base.width.max(1) as f64);
         let rasters = s.mask_rasters(&p);
         let locals = Locals::new(&p.masks, fw, fh, &rasters, overlay);
         let gm = geometry::GeomMap::new(fw, fh, &p.geometry);
@@ -630,7 +633,10 @@ impl Engine {
         let rasters = s.mask_rasters(&p);
         let locals = Locals::new(&p.masks, fw, fh, &rasters, overlay);
         let map = PixelMap::for_region(&geometry::GeomMap::new(fw, fh, &p.geometry), x, y, scale);
-        Ok(develop_cpu(&base, &DevelopConstants::from_sanitized(&p), Some((&locals, &map))))
+        let mut consts = DevelopConstants::from_sanitized(&p);
+        let (ow, oh) = geometry::output_dims(fw, fh, &p.geometry);
+        consts.place_effects(ow, oh, x, y, 1.0 / scale);
+        Ok(develop_cpu(&base, &consts, Some((&locals, &map))))
     }
 
     /// Lưu tham số vào sidecar cạnh file RAW (giữ lịch sử đã có).
@@ -851,6 +857,33 @@ mod tests {
             let cpu = pipeline::render_rgba8_cpu(&data, &c);
             let max_diff = g.iter().zip(&cpu).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
             assert!(max_diff <= 1, "chênh lệch CPU/GPU = {max_diff} ({p:?})");
+        }
+    }
+
+    #[test]
+    fn cpu_and_gpu_agree_with_effects() {
+        let Some(mut gpu) = gpu::GpuDevelop::new() else {
+            eprintln!("bỏ qua: không có GPU");
+            return;
+        };
+        let (w, h) = (48u32, 32u32);
+        let data: Vec<f32> = (0..w * h * 3).map(|i| 0.05 + ((i / 3 * 7919) % 89) as f32 / 89.0 * 0.4).collect();
+        gpu.load(&data, w, h).unwrap();
+        let mut p = EditParams { contrast: 10.0, ..Default::default() };
+        p.vignette = params::PostVignette { amount: -70.0, roundness: 40.0, highlights: 50.0, ..Default::default() };
+        p.grain = params::Grain { amount: 70.0, size: 10.0, roughness: 80.0 };
+        for (vig, step) in [(-70.0, 1.0), (60.0, 2.5)] {
+            p.vignette.amount = vig;
+            p.vignette.roundness = -vig;
+            let mut c = DevelopConstants::from_params(&p);
+            c.place_effects((w as f64 * step) as u32, (h as f64 * step) as u32, 0.0, 0.0, step);
+            let g = gpu.render(&c).unwrap();
+            let cpu = pipeline::render_rgba8_cpu_local(&data, w as usize, &c, None);
+            let max_diff = g.iter().zip(&cpu).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
+            assert!(max_diff <= 1, "chênh lệch CPU/GPU = {max_diff} (vignette {vig})");
+            let mut plain = c.clone();
+            plain.effects = None;
+            assert!(pipeline::render_rgba8_cpu_local(&data, w as usize, &plain, None) != cpu);
         }
     }
 
