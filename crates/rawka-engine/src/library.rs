@@ -54,6 +54,8 @@ pub struct PhotoEntry {
     pub edited: bool,
     /// Bản sao ảo (xem `vcopy`).
     pub virtual_copy: bool,
+    /// Từ khoá (của Rawka, hoặc `dc:subject` trong file XMP đi kèm).
+    pub keywords: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -121,12 +123,14 @@ pub fn scan_folder(dir: &Path) -> Result<FolderListing> {
     let mut photos: Vec<PhotoEntry> = files
         .into_par_iter()
         .map(|(file_name, path, md)| {
-            let (lib, edited) = match params::load_summary(&path) {
-                Some((lib, p)) => (lib, !p.is_unedited()),
-                None => (LibraryMeta::default(), false),
+            let (lib, edited, kw) = match params::load_listing(&path) {
+                Some((lib, p, kw)) => (lib, !p.is_unedited(), kw),
+                None => (LibraryMeta::default(), false, None),
             };
             let lib = crate::xmp::effective(&path, lib);
+            let keywords = crate::xmp::effective_keywords(&path, kw);
             PhotoEntry {
+                keywords,
                 path: path.to_string_lossy().into_owned(),
                 file_name,
                 size: md.len(),
@@ -191,6 +195,81 @@ pub fn set_library_meta(paths: &[PathBuf], change: MetaChange) -> Vec<(String, S
                 Ok(())
             })();
             res.err().map(|e| (p.to_string_lossy().into_owned(), e.to_string()))
+        })
+        .collect()
+}
+
+/// Thêm/bớt từ khoá cho nhiều ảnh (so khớp không phân biệt hoa thường). Trả về (đường dẫn, lỗi)
+/// của các file không ghi được.
+pub fn set_keywords(paths: &[PathBuf], add: &[String], remove: &[String], write_xmp: bool) -> Vec<(String, String)> {
+    let add = params::clean_keywords(add);
+    let remove: Vec<String> = params::clean_keywords(remove).into_iter().map(|k| k.to_lowercase()).collect();
+    paths
+        .par_iter()
+        .filter_map(|p| {
+            let res = (|| {
+                if !crate::vcopy::raw_file(p).is_file() {
+                    return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "không thấy file"));
+                }
+                let own = params::load_listing(p).and_then(|l| l.2);
+                let mut kw = crate::xmp::effective_keywords(p, own);
+                kw.retain(|k| !remove.contains(&k.to_lowercase()));
+                kw.extend(add.iter().cloned());
+                let kw = params::clean_keywords(kw);
+                params::save_keywords(p, kw.clone())?;
+                if write_xmp && !crate::vcopy::is_virtual(p) {
+                    crate::xmp::write_keywords(p, &kw)
+                        .map_err(|e| std::io::Error::new(e.kind(), format!("ghi XMP: {e}")))?;
+                }
+                Ok(())
+            })();
+            res.err().map(|e| (p.to_string_lossy().into_owned(), e.to_string()))
+        })
+        .collect()
+}
+
+/// Thông tin chụp tóm tắt để lọc theo EXIF.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ExifSummary {
+    pub path: String,
+    pub camera: String,
+    pub lens: String,
+    pub iso: f32,
+    pub aperture: f32,
+    pub focal_mm: f32,
+    pub shutter_s: f32,
+    /// Giây Unix, 0 nếu không rõ.
+    pub taken_at: i64,
+}
+
+/// Tên máy hiển thị (giống catalog): "Hãng Đời máy" gọn.
+pub fn camera_name(make: &str, model: &str) -> String {
+    if model.is_empty() {
+        make.to_string()
+    } else {
+        crate::dcp::camera_key(make, model)
+    }
+}
+
+/// Đọc thông tin chụp của nhiều ảnh (song song, chỉ đọc phần đầu file).
+pub fn read_exif(paths: &[PathBuf]) -> Vec<ExifSummary> {
+    paths
+        .par_iter()
+        .map(|p| {
+            let info = crate::vcopy::raw_file(p).to_str().and_then(|s| rawka_sys::read_info(s).ok());
+            match info {
+                Some(i) => ExifSummary {
+                    path: p.to_string_lossy().into_owned(),
+                    camera: camera_name(&i.make, &i.model),
+                    lens: i.lens,
+                    iso: i.iso,
+                    aperture: i.aperture,
+                    focal_mm: i.focal_mm,
+                    shutter_s: i.shutter_s,
+                    taken_at: i.timestamp,
+                },
+                None => ExifSummary { path: p.to_string_lossy().into_owned(), ..Default::default() },
+            }
         })
         .collect()
 }

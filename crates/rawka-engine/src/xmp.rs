@@ -128,6 +128,108 @@ pub fn external_meta(raw: &Path) -> Option<LibraryMeta> {
 }
 
 const XMP_NS: &str = "http://ns.adobe.com/xap/1.0/";
+const DC_NS: &str = "http://purl.org/dc/elements/1.1/";
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Từ khoá trong `dc:subject` (danh sách `rdf:li` trong `rdf:Bag`) của một gói XMP.
+pub(crate) fn parse_keywords(xmp: &str) -> Vec<String> {
+    let Some(start) = xmp.find("<dc:subject") else { return Vec::new() };
+    let Some(end) = xmp[start..].find("</dc:subject>").map(|e| e + start) else { return Vec::new() };
+    let block = &xmp[start..end];
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = block[from..].find("<rdf:li").map(|i| i + from) {
+        let Some(gt) = block[i..].find('>').map(|g| g + i + 1) else { break };
+        if block[..gt].ends_with("/>") {
+            from = gt;
+            continue;
+        }
+        let Some(close) = block[gt..].find("</rdf:li>").map(|c| c + gt) else { break };
+        out.push(xml_unescape(block[gt..close].trim()));
+        from = close;
+    }
+    crate::params::clean_keywords(out)
+}
+
+/// Từ khoá có sẵn trong file XMP đi kèm `raw` (Lightroom, Bridge, darktable…).
+pub fn external_keywords(raw: &Path) -> Vec<String> {
+    for p in sidecar_candidates(raw) {
+        if let Ok(text) = std::fs::read_to_string(&p) {
+            let kw = parse_keywords(&text);
+            if !kw.is_empty() {
+                return kw;
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// Từ khoá thật sự dùng: của Rawka nếu đã đặt, ngược lại của file XMP đi kèm.
+pub fn effective_keywords(raw: &Path, own: Option<Vec<String>>) -> Vec<String> {
+    match own {
+        Some(k) => k,
+        None if crate::vcopy::is_virtual(raw) => Vec::new(),
+        None => external_keywords(raw),
+    }
+}
+
+/// Đặt `dc:subject` trong `text` thành `kw` (bỏ hẳn khi rỗng). `None` nếu không có chỗ để thêm.
+fn set_keywords(text: &str, kw: &[String]) -> Option<String> {
+    let bag = if kw.is_empty() {
+        String::new()
+    } else {
+        let items: String = kw.iter().map(|k| format!("<rdf:li>{}</rdf:li>", xml_escape(k))).collect();
+        format!("<dc:subject><rdf:Bag>{items}</rdf:Bag></dc:subject>")
+    };
+    if let Some(start) = text.find("<dc:subject") {
+        let end = text[start..].find("</dc:subject>")? + start + "</dc:subject>".len();
+        return Some(format!("{}{}{}", &text[..start], bag, &text[end..]));
+    }
+    if kw.is_empty() {
+        return Some(text.to_string());
+    }
+    let d = find_name(text, "rdf:Description", |r| r.starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>'))?;
+    let gt = d + text[d..].find('>')?;
+    let self_closing = text[..gt].ends_with('/');
+    let ns = if text.contains("xmlns:dc=") { String::new() } else { format!(" xmlns:dc=\"{DC_NS}\"") };
+    let at = d + "rdf:Description".len();
+    let head = format!("{}{ns}{}", &text[..at], &text[at..if self_closing { gt - 1 } else { gt }]);
+    Some(if self_closing {
+        format!("{head}>{bag}</rdf:Description>{}", &text[gt + 1..])
+    } else {
+        format!("{head}>{bag}{}", &text[gt + 1..])
+    })
+}
+
+/// Ghi từ khoá ra file XMP đi kèm `raw` (tạo `ANH.xmp` nếu chưa có và có từ khoá).
+pub fn write_keywords(raw: &Path, kw: &[String]) -> std::io::Result<()> {
+    let existing = sidecar_candidates(raw).into_iter().find(|p| p.is_file());
+    let (path, text) = match existing {
+        Some(p) => {
+            let text = std::fs::read_to_string(&p)?;
+            (p, text)
+        }
+        None if kw.is_empty() => return Ok(()),
+        None => (raw.with_extension("xmp"), new_packet(&LibraryMeta::default())),
+    };
+    let out = set_keywords(&text, kw).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} không có rdf:Description", path.display()))
+    })?;
+    if out == text {
+        return Ok(());
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, &path)
+}
 
 /// Vị trí của tên `name` đứng riêng: trước nó là khoảng trắng hoặc `<`, phần sau nó thoả `after`.
 fn find_name(text: &str, name: &str, after: impl Fn(&str) -> bool) -> Option<usize> {
@@ -341,5 +443,26 @@ mod tests {
         let own = LibraryMeta { manual: true, ..Default::default() };
         assert_eq!(effective(&raw, own).rating, 0);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn keywords_roundtrip_in_xmp() {
+        let lr = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+ <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="3">
+  <dc:subject><rdf:Bag><rdf:li>Hà Nội</rdf:li><rdf:li>đám cưới &amp; tiệc</rdf:li></rdf:Bag></dc:subject>
+ </rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        assert_eq!(parse_keywords(lr), vec!["Hà Nội", "đám cưới & tiệc"]);
+        let kw = vec!["phố".to_string(), "a<b".to_string()];
+        let out = set_keywords(lr, &kw).unwrap();
+        assert_eq!(parse_keywords(&out), kw);
+        assert!(out.contains("xmp:Rating=\"3\""));
+        // Gói mới (rdf:Description tự đóng) nhận thêm dc:subject và khai báo namespace.
+        let fresh = new_packet(&LibraryMeta { rating: 2, ..Default::default() });
+        let out = set_keywords(&fresh, &kw).unwrap();
+        assert_eq!(parse_keywords(&out), kw);
+        assert!(out.contains("xmlns:dc="));
+        assert_eq!(parse_xmp(&out).0, Some(2));
+        // Bỏ hết từ khoá.
+        assert!(parse_keywords(&set_keywords(&out, &[]).unwrap()).is_empty());
     }
 }

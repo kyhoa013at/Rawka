@@ -7,7 +7,7 @@
 //! không chặn giao diện.
 
 use rawka_engine::{
-    catalog::{self, Catalog, CatalogPhoto, RootInfo, SyncStats},
+    catalog::{self, Catalog, CatalogPhoto, CollectionInfo, RootInfo, SyncStats},
     export::ExportOptions,
     history::PackedHistory,
     library::{self, FolderListing, ThumbCache},
@@ -626,6 +626,79 @@ async fn catalog_photos(root: Option<String>, cat: State<'_, SharedCatalog>) -> 
     blocking(move || lock_cat(&cat)?.photos(root.as_deref()).map_err(|e| e.to_string())).await
 }
 
+/// Thêm/bớt từ khoá cho các ảnh (ghi cả `dc:subject` ra file `.xmp` nếu `write_xmp`).
+#[tauri::command]
+async fn library_set_keywords(
+    paths: Vec<String>,
+    add: Vec<String>,
+    remove: Vec<String>,
+    write_xmp: Option<bool>,
+    cat: State<'_, SharedCatalog>,
+) -> Result<Vec<(String, String)>, String> {
+    let cat = Arc::clone(&cat);
+    blocking(move || {
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        let failed = library::set_keywords(&paths, &add, &remove, write_xmp.unwrap_or(true));
+        if let Ok(mut c) = cat.lock() {
+            let _ = c.refresh(&paths);
+        }
+        Ok(failed)
+    })
+    .await
+}
+
+/// Thông tin chụp (máy, ống kính, ISO, khẩu, tiêu cự, ngày) để lọc ảnh trong thư mục.
+#[tauri::command]
+async fn library_exif(paths: Vec<String>) -> Result<Vec<library::ExifSummary>, String> {
+    blocking(move || {
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        Ok(library::read_exif(&paths))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn collection_list(cat: State<'_, SharedCatalog>) -> Result<Vec<CollectionInfo>, String> {
+    let cat = Arc::clone(&cat);
+    blocking(move || lock_cat(&cat)?.collections().map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+async fn collection_create(name: String, cat: State<'_, SharedCatalog>) -> Result<i64, String> {
+    let cat = Arc::clone(&cat);
+    blocking(move || lock_cat(&cat)?.create_collection(&name).map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+async fn collection_rename(id: i64, name: String, cat: State<'_, SharedCatalog>) -> Result<(), String> {
+    let cat = Arc::clone(&cat);
+    blocking(move || lock_cat(&cat)?.rename_collection(id, &name).map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+async fn collection_delete(id: i64, cat: State<'_, SharedCatalog>) -> Result<(), String> {
+    let cat = Arc::clone(&cat);
+    blocking(move || lock_cat(&cat)?.delete_collection(id).map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+async fn collection_add(id: i64, paths: Vec<String>, cat: State<'_, SharedCatalog>) -> Result<usize, String> {
+    let cat = Arc::clone(&cat);
+    blocking(move || lock_cat(&cat)?.collection_add(id, &paths).map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+async fn collection_remove(id: i64, paths: Vec<String>, cat: State<'_, SharedCatalog>) -> Result<(), String> {
+    let cat = Arc::clone(&cat);
+    blocking(move || lock_cat(&cat)?.collection_remove(id, &paths).map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+async fn collection_photos(id: i64, cat: State<'_, SharedCatalog>) -> Result<Vec<CatalogPhoto>, String> {
+    let cat = Arc::clone(&cat);
+    blocking(move || catalog::collection_photos(&cat, id).map_err(|e| e.to_string())).await
+}
+
 /// Mặc định: log của Rawka ở mức info; log nội bộ của wgpu chỉ từ warn trở lên,
 /// riêng backend GLES/EGL tắt hẳn (driver Mesa báo lỗi vô hại như `eglSwapInterval`).
 /// Ghi đè bằng `RUST_LOG`, ví dụ `RUST_LOG=debug`.
@@ -703,7 +776,16 @@ fn main() {
             catalog_add,
             catalog_remove,
             catalog_sync,
-            catalog_photos
+            catalog_photos,
+            library_set_keywords,
+            library_exif,
+            collection_list,
+            collection_create,
+            collection_rename,
+            collection_delete,
+            collection_add,
+            collection_remove,
+            collection_photos
         ])
         .run(tauri::generate_context!())
         .expect("không khởi động được Rawka");

@@ -410,6 +410,11 @@
         <div class="hint"><span id="cat-status"></span> <button id="cat-sync" class="link" title="Quét lại mọi thư mục trong catalog">Quét lại</button></div>
       </section>
       <section class="card">
+        <h3>Bộ sưu tập <button id="col-new" class="link" title="Tạo bộ sưu tập mới (gom ảnh từ nhiều thư mục)">+ Mới</button></h3>
+        <ul id="col-list" class="lib-folders col-list"></ul>
+        <div class="hint" id="col-hint">Gom ảnh từ nhiều thư mục vào một bộ: chọn ảnh rồi "Thêm vào bộ sưu tập" ở bảng phải.</div>
+      </section>
+      <section class="card">
         <h3>Gần đây</h3>
         <ul id="lib-recent" class="lib-folders"></ul>
       </section>
@@ -431,7 +436,8 @@
           <option value="reject">Ảnh bị loại</option>
           <option value="none">Chưa gắn cờ</option>
         </select>
-        <input id="lib-f-text" type="text" placeholder="Tìm tên file, máy, ống kính" spellcheck="false" />
+        <input id="lib-f-text" type="text" placeholder="Tìm tên file, từ khoá, máy, ống kính" spellcheck="false" />
+        <button id="lib-f-more" title="Lọc theo máy ảnh, ống kính, ISO, tiêu cự, khẩu độ, ngày chụp, từ khoá">Lọc thêm ▾</button>
         <span class="spacer"></span>
         <select id="lib-sort" title="Sắp xếp">
           <option value="name">Tên file</option>
@@ -440,6 +446,17 @@
         </select>
         <input id="lib-size" type="range" min="110" max="360" step="10" value="180" title="Kích thước ô" />
         <span id="lib-count" class="lib-count"></span>
+      </div>
+      <div id="lib-exif" class="lib-exif hidden">
+        <label>Máy ảnh <select id="lf-camera"><option value="">Tất cả</option></select></label>
+        <label>Ống kính <select id="lf-lens"><option value="">Tất cả</option></select></label>
+        <label>Từ khoá <select id="lf-keyword"><option value="">Tất cả</option></select></label>
+        <label>ISO <input id="lf-iso-min" type="number" min="0" step="100" placeholder="từ" /> – <input id="lf-iso-max" type="number" min="0" step="100" placeholder="đến" /></label>
+        <label>Tiêu cự <input id="lf-focal-min" type="number" min="0" placeholder="mm" /> – <input id="lf-focal-max" type="number" min="0" placeholder="mm" /></label>
+        <label>Khẩu f/ <input id="lf-f-min" type="number" min="0" step="0.1" placeholder="từ" /> – <input id="lf-f-max" type="number" min="0" step="0.1" placeholder="đến" /></label>
+        <label>Ngày <input id="lf-date-from" type="date" /> – <input id="lf-date-to" type="date" /></label>
+        <button id="lf-clear" class="link">Bỏ lọc</button>
+        <span id="lf-status" class="hint-inline"></span>
       </div>
       <div id="lib-grid" class="lib-grid" tabindex="0"></div>
       <div id="lib-empty" class="empty lib-empty">
@@ -469,7 +486,17 @@
           <button id="lib-vdel" disabled title="Xoá bản sao ảo đang chọn (chỉ xoá chỉnh sửa của nó, file RAW gốc giữ nguyên)">Xoá bản sao</button>
         </div>
         <button id="lib-export" class="wide" disabled title="Xuất các ảnh đã chọn theo chỉnh sửa đã lưu (Ctrl+Shift+E)">Xuất ảnh đã chọn…</button>
-        <label class="check" title="Ghi sao, nhãn màu (và cờ loại = -1 sao) ra file .xmp cạnh ảnh RAW để Lightroom, Bridge, darktable… đọc được. File .xmp có sẵn chỉ được sửa hai thuộc tính này."><input type="checkbox" id="lib-write-xmp" /> Ghi sao/nhãn ra file .xmp</label>
+        <div class="lib-settings">
+          <select id="col-add" disabled title="Thêm các ảnh đã chọn vào bộ sưu tập"><option value="">Thêm vào bộ sưu tập…</option></select>
+          <button id="col-remove" class="hidden" title="Bỏ các ảnh đã chọn khỏi bộ sưu tập đang xem (file giữ nguyên)">Bỏ khỏi bộ</button>
+        </div>
+        <label class="check" title="Ghi sao, nhãn màu (và cờ loại = -1 sao), từ khoá ra file .xmp cạnh ảnh RAW để Lightroom, Bridge, darktable… đọc được. File .xmp có sẵn chỉ được sửa các thuộc tính này."><input type="checkbox" id="lib-write-xmp" /> Ghi sao/nhãn/từ khoá ra file .xmp</label>
+      </section>
+      <section class="card">
+        <h3>Từ khoá</h3>
+        <div id="kw-chips" class="kw-chips"></div>
+        <input id="kw-input" type="text" placeholder="Thêm từ khoá (Enter; phẩy để tách)" spellcheck="false" disabled list="kw-known" />
+        <datalist id="kw-known"></datalist>
       </section>
       <section class="card">
         <h3>Thông tin</h3>
@@ -482,7 +509,8 @@
           <b>P</b> chọn · <b>X</b> loại · <b>U</b> bỏ cờ · <b>Ctrl+Shift+E</b> xuất ảnh đã chọn<br />
           <b>Ctrl+Shift+C / V</b> sao chép / dán thiết lập · <b>Ctrl+'</b> bản sao ảo<br />
           <b>Mũi tên</b> chọn ảnh · <b>Shift/Ctrl + nhấp</b> chọn nhiều · <b>Ctrl+A</b> chọn hết<br />
-          <b>Enter</b> hoặc nhấp đúp: mở chỉnh sửa · <b>G</b> thư viện · <b>D</b> chỉnh sửa
+          <b>Enter</b> hoặc nhấp đúp: mở chỉnh sửa · <b>G</b> thư viện · <b>D</b> chỉnh sửa<br />
+          <b>K</b> thêm từ khoá · <b>B</b> thêm vào bộ sưu tập vừa dùng
         </div>
       </section>
     </aside>

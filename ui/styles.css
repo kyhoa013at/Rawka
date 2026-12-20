@@ -357,3 +357,29 @@ button.wide { width: 100%; }
 #grading-wheel { width: 180px; height: 180px; cursor: crosshair; touch-action: none; }
 .grading-group.hidden { display: none; }
 #grading-tabs button.tinted { box-shadow: inset 0 -2px 0 var(--zone-color, transparent); }
+
+/* Thư viện: lọc EXIF, từ khoá, bộ sưu tập */
+.lib-exif { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 6px 12px 8px; border-bottom: 1px solid #2a2a2e; font-size: 12px; color: var(--muted); }
+.lib-exif label { display: flex; align-items: center; gap: 4px; }
+.lib-exif select { max-width: 170px; }
+.lib-exif input[type=number] { width: 62px; }
+.lib-exif input[type=date] { width: 128px; }
+#lib-f-more.on { color: var(--accent); border-color: var(--accent); }
+.kw-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; min-height: 4px; }
+.kw-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 9px; border-radius: 11px; background: #36363b; font-size: 12px; }
+.kw-chip.partial { background: transparent; border: 1px dashed #55555c; }
+.kw-chip .t { cursor: pointer; }
+.kw-chip .t:hover { color: var(--accent); }
+.kw-chip button { background: none; border: 0; color: var(--muted); padding: 0 4px; cursor: pointer; font-size: 11px; }
+.kw-chip button:hover { color: #fff; }
+#kw-input { width: 100%; }
+.col-list li .x, .col-list li .ren { visibility: hidden; }
+.col-list li:hover .x, .col-list li:hover .ren { visibility: visible; }
+.col-list li .ren { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 2px; }
+.col-list li input { flex: 1; min-width: 0; font-size: 12px; }
+.col-list li .x.confirm { visibility: visible; color: #e0474c; }
+.col-list .name::before { content: '❏ ' !important; }
+#col-add { flex: 1; min-width: 0; }
+.lib-exif input, #kw-input, .col-list li input {
+  background: #19191b; color: var(--text); border: 1px solid #4a4a50; border-radius: 4px; padding: 3px 6px; font: inherit; color-scheme: dark;
+}

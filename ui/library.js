@@ -34,7 +34,16 @@ window.Library = (() => {
     cells: new Map(),      // path -> phần tử ô lưới
     scanToken: 0,
     roots: [],             // thư mục gốc của catalog
+    collections: [],       // bộ sưu tập { id, name, photo_count }
+    exif: new Map(),       // path -> { camera, lens, iso, aperture, focal_mm, shutter_s, taken_at }
+    exifToken: 0,
+    showExif: false,
   };
+  // Bộ lọc thông tin chụp + từ khoá (null/'' = không lọc).
+  const EXIF_FILTER_DEFAULT = { camera: '', lens: '', keyword: '', isoMin: null, isoMax: null, focalMin: null, focalMax: null, fMin: null, fMax: null, dateFrom: '', dateTo: '' };
+  lib.filter.ex = { ...EXIF_FILTER_DEFAULT };
+  const COLLECTION = 'collection:';
+  const LAST_COL_KEY = 'rawka.library.lastCollection';
   // Xem catalog: lib.folder là thư mục ảo { path: 'catalog:<gốc>|catalog:*', catalog: true, root }.
   const CATALOG = 'catalog:';
 
@@ -126,6 +135,7 @@ window.Library = (() => {
   async function openFolder(path, selectPath = null) {
     if (!path) return;
     if (path.startsWith(CATALOG)) return openCatalog(path.slice(CATALOG.length) === '*' ? null : path.slice(CATALOG.length), selectPath);
+    if (path.startsWith(COLLECTION)) return openCollection(Number(path.slice(COLLECTION.length)), selectPath);
     const token = ++lib.scanToken;
     $('lib-path').textContent = baseName(path) || path;
     $('lib-path').title = path;
@@ -157,6 +167,23 @@ window.Library = (() => {
     showListing({ path: CATALOG + (root || '*'), parent: null, folders: [], photos, catalog: true, root }, selectPath);
   }
 
+  // Ảnh của một bộ sưu tập (ảnh ở nhiều thư mục).
+  async function openCollection(id, selectPath = null) {
+    const token = ++lib.scanToken;
+    const c = lib.collections.find((x) => x.id === id);
+    $('lib-path').textContent = `Bộ sưu tập · ${c ? c.name : id}`;
+    $('lib-path').title = c ? c.name : '';
+    let photos;
+    try {
+      photos = await invoke('collection_photos', { id });
+    } catch (e) {
+      showError('Không đọc được bộ sưu tập', e);
+      return;
+    }
+    if (token !== lib.scanToken) return;
+    showListing({ path: COLLECTION + id, parent: null, folders: [], photos, catalog: true, collection: id }, selectPath);
+  }
+
   function reload(selectPath = null) {
     if (lib.folder) openFolder(lib.folder.path, selectPath);
   }
@@ -170,6 +197,16 @@ window.Library = (() => {
     }
     lib.folder = listing;
     lib.photos = listing.photos;
+    // Ảnh từ catalog/bộ sưu tập đã có thông tin chụp; ảnh trong thư mục thì đọc dần ở nền.
+    for (const p of lib.photos) {
+      if (p.iso !== undefined) {
+        lib.exif.set(p.path, { camera: p.camera, lens: p.lens, iso: p.iso, aperture: p.aperture, focal_mm: p.focal_mm, shutter_s: p.shutter_s, taken_at: p.taken_at });
+      } else {
+        const ex = lib.exif.get(p.path);
+        if (ex && ex.taken_at) p.taken_at = ex.taken_at;
+      }
+    }
+    fetchExif();
     const keep = new Set(lib.photos.map((p) => p.path));
     for (const p of [...lib.selected]) if (!keep.has(p)) lib.selected.delete(p);
     if (lib.focus && !keep.has(lib.focus)) lib.focus = null;
@@ -178,6 +215,8 @@ window.Library = (() => {
     if (!listing.catalog) addRecent(listing.path);
     renderFolders();
     renderRoots();
+    renderCollections();
+    renderExifOptions();
     refreshView();
     if (lib.focus) scrollToFocus();
   }
@@ -214,7 +253,7 @@ window.Library = (() => {
   function renderRoots() {
     const ul = $('cat-roots');
     ul.innerHTML = '';
-    const cur = lib.folder && lib.folder.catalog ? (lib.folder.root || '*') : null;
+    const cur = lib.folder && lib.folder.catalog && !lib.folder.collection ? (lib.folder.root || '*') : null;
     const total = lib.roots.reduce((a, r) => a + r.photo_count, 0);
     const item = (name, n, title, key, onclick, onremove) => {
       const li = document.createElement('li');
@@ -325,7 +364,90 @@ window.Library = (() => {
   // Tìm theo tên file; ảnh trong catalog tìm cả theo máy, ống kính, thư mục.
   function textOk(p, text) {
     if (!text) return true;
-    return [p.file_name, p.camera, p.lens, p.folder].some((s) => s && s.toLowerCase().includes(text));
+    const ex = lib.exif.get(p.path) || {};
+    return [p.file_name, p.camera || ex.camera, p.lens || ex.lens, p.folder, ...(p.keywords || [])]
+      .some((s) => s && s.toLowerCase().includes(text));
+  }
+
+  const exifActive = () => {
+    const f = lib.filter.ex;
+    return Object.keys(EXIF_FILTER_DEFAULT).some((k) => k !== 'keyword' && f[k] !== EXIF_FILTER_DEFAULT[k]);
+  };
+  const dayStart = (d) => new Date(`${d}T00:00:00`).getTime() / 1000;
+
+  // Ảnh chưa có thông tin chụp không khớp bộ lọc EXIF nào.
+  function exifOk(p) {
+    const f = lib.filter.ex;
+    if (f.keyword && !(p.keywords || []).some((k) => k.toLowerCase() === f.keyword.toLowerCase())) return false;
+    if (!exifActive()) return true;
+    const ex = lib.exif.get(p.path);
+    if (!ex) return false;
+    const inRange = (v, lo, hi) => (lo == null || v >= lo - 1e-6) && (hi == null || v <= hi + 1e-6);
+    if (f.camera && ex.camera !== f.camera) return false;
+    if (f.lens && ex.lens !== f.lens) return false;
+    if ((f.isoMin != null || f.isoMax != null) && !(ex.iso > 0 && inRange(ex.iso, f.isoMin, f.isoMax))) return false;
+    if ((f.focalMin != null || f.focalMax != null) && !(ex.focal_mm > 0 && inRange(ex.focal_mm, f.focalMin, f.focalMax))) return false;
+    if ((f.fMin != null || f.fMax != null) && !(ex.aperture > 0 && inRange(ex.aperture, f.fMin, f.fMax))) return false;
+    if (f.dateFrom || f.dateTo) {
+      if (!ex.taken_at) return false;
+      if (f.dateFrom && ex.taken_at < dayStart(f.dateFrom)) return false;
+      if (f.dateTo && ex.taken_at >= dayStart(f.dateTo) + 86400) return false;
+    }
+    return true;
+  }
+
+  // Đọc thông tin chụp của ảnh trong thư mục ở nền (từng phần), rồi lọc lại.
+  async function fetchExif() {
+    const token = ++lib.exifToken;
+    const need = lib.photos.filter((p) => !lib.exif.has(p.path)).map((p) => p.path);
+    const total = need.length;
+    for (let i = 0; i < need.length; i += 200) {
+      if (token !== lib.exifToken || !invoke) return;
+      $('lf-status').textContent = `Đang đọc thông tin chụp ${i}/${total}…`;
+      let rows;
+      try {
+        rows = await invoke('library_exif', { paths: need.slice(i, i + 200) });
+      } catch (e) {
+        $('lf-status').textContent = '';
+        return;
+      }
+      if (token !== lib.exifToken) return;
+      for (const r of rows) {
+        lib.exif.set(r.path, r);
+        const ph = byPath(r.path);
+        if (ph && r.taken_at && !ph.taken_at) ph.taken_at = r.taken_at;
+      }
+    }
+    if (token !== lib.exifToken) return;
+    $('lf-status').textContent = '';
+    renderExifOptions();
+    if (total && (exifActive() || lib.sort === 'date')) refreshView();
+  }
+
+  function fillSelect(sel, values, current, fmt = (v) => v) {
+    const keep = current && !values.includes(current) ? [current, ...values] : values;
+    sel.innerHTML = '<option value="">Tất cả</option>' + keep.map((v) => `<option></option>`).join('');
+    keep.forEach((v, i) => { const o = sel.options[i + 1]; o.value = v; o.textContent = fmt(v); });
+    sel.value = current || '';
+  }
+
+  // Danh sách máy, ống kính, từ khoá có trong ảnh đang xem.
+  function renderExifOptions() {
+    const cams = new Set(), lenses = new Set(), kws = new Map();
+    for (const p of lib.photos) {
+      const ex = lib.exif.get(p.path);
+      if (ex && ex.camera) cams.add(ex.camera);
+      if (ex && ex.lens) lenses.add(ex.lens);
+      for (const k of p.keywords || []) kws.set(k.toLowerCase(), k);
+    }
+    const sort = (a) => [...a].sort((x, y) => x.localeCompare(y, 'vi'));
+    const f = lib.filter.ex;
+    fillSelect($('lf-camera'), sort(cams), f.camera);
+    fillSelect($('lf-lens'), sort(lenses), f.lens);
+    fillSelect($('lf-keyword'), sort(kws.values()), f.keyword);
+    $('kw-known').innerHTML = '';
+    for (const k of sort(kws.values())) { const o = document.createElement('option'); o.value = k; $('kw-known').appendChild(o); }
+    $('lib-f-more').classList.toggle('on', lib.showExif || exifActive() || !!f.keyword);
   }
 
   function computeView() {
@@ -336,6 +458,7 @@ window.Library = (() => {
       (!f.labels.size || f.labels.has(p.label || 'none')) &&
       (f.edited === 'all' || (f.edited === 'edited') === p.edited) &&
       flagOk(p, f.flag) &&
+      exifOk(p) &&
       textOk(p, text));
     const byName = (a, b) => {
       const [na, ca] = nameKey(a), [nb, cb] = nameKey(b);
@@ -672,6 +795,10 @@ window.Library = (() => {
       b.classList.toggle('on', !!ph && ph.label === b.dataset.label);
       b.disabled = !ph;
     }
+    renderKeywords();
+    $('col-add').disabled = !targets().length;
+    $('col-remove').classList.toggle('hidden', !(lib.folder && lib.folder.collection));
+    $('col-remove').disabled = !targets().length;
     const dl = $('lib-meta');
     dl.innerHTML = '';
     const rows = [];
@@ -691,6 +818,7 @@ window.Library = (() => {
       }
       rows.push(['Dung lượng', `${(ph.size / 1048576).toFixed(1)} MB`]);
       rows.push(['Trạng thái', ph.edited ? 'Đã chỉnh sửa' : 'Chưa chỉnh']);
+      if (ph.folder && lib.folder && lib.folder.catalog) rows.push(['Thư mục', ph.folder]);
     }
     for (const [k, v] of rows) {
       const dt = document.createElement('dt'); dt.textContent = k;
@@ -698,6 +826,208 @@ window.Library = (() => {
       dl.append(dt, dd);
     }
   }
+
+  // ---------- Từ khoá ----------
+  function renderKeywords() {
+    const paths = targets();
+    const box = $('kw-chips');
+    box.innerHTML = '';
+    $('kw-input').disabled = !paths.length;
+    if (!paths.length) return;
+    // Từ khoá của các ảnh đã chọn: đậm = mọi ảnh đều có, viền đứt = chỉ một số ảnh.
+    const count = new Map();
+    for (const p of paths) {
+      for (const k of (byPath(p) || {}).keywords || []) {
+        const key = k.toLowerCase();
+        const c = count.get(key) || { k, n: 0 };
+        c.n++;
+        count.set(key, c);
+      }
+    }
+    const list = [...count.values()].sort((a, b) => a.k.localeCompare(b.k, 'vi'));
+    if (!list.length) {
+      box.innerHTML = '<span class="hint-inline">Chưa có từ khoá.</span>';
+      return;
+    }
+    for (const { k, n } of list) {
+      const chip = document.createElement('span');
+      chip.className = 'kw-chip' + (n < paths.length ? ' partial' : '');
+      chip.innerHTML = '<span class="t"></span><button title="Bỏ từ khoá này khỏi các ảnh đã chọn">✕</button>';
+      chip.querySelector('.t').textContent = n < paths.length ? `${k} (${n}/${paths.length})` : k;
+      chip.querySelector('.t').title = 'Lọc theo từ khoá này';
+      chip.querySelector('.t').onclick = () => { lib.filter.ex.keyword = k; renderExifOptions(); refreshView(); };
+      chip.querySelector('button').onclick = () => setKeywords(paths, [], [k]);
+      box.appendChild(chip);
+    }
+  }
+
+  async function setKeywords(paths, add, remove) {
+    if (!paths.length || (!add.length && !remove.length)) return;
+    const rm = new Set(remove.map((k) => k.toLowerCase()));
+    for (const p of paths) {
+      const ph = byPath(p);
+      if (!ph) continue;
+      const kw = (ph.keywords || []).filter((k) => !rm.has(k.toLowerCase()));
+      for (const k of add) if (!kw.some((x) => x.toLowerCase() === k.toLowerCase())) kw.push(k);
+      ph.keywords = kw;
+    }
+    renderExifOptions();
+    refreshView();
+    try {
+      const failed = await invoke('library_set_keywords', { paths, add, remove, writeXmp: localStorage.getItem(WRITE_XMP_KEY) !== '0' });
+      if (failed.length) {
+        showError(`Không ghi được từ khoá cho ${failed.length} file`, failed.map(([p, e]) => `${baseName(p)}: ${e}`).join('; '));
+        reload();
+      }
+    } catch (e) {
+      showError('Không ghi được từ khoá', e);
+      reload();
+    }
+  }
+
+  $('kw-input').addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') { e.target.blur(); return; }
+    if (e.key !== 'Enter') return;
+    const add = e.target.value.split(/[,;]/).map((k) => k.trim()).filter(Boolean);
+    e.target.value = '';
+    setKeywords(targets(), add, []);
+  });
+
+  // ---------- Lọc thêm (thông tin chụp, từ khoá) ----------
+  $('lib-f-more').onclick = () => {
+    lib.showExif = !lib.showExif;
+    $('lib-exif').classList.toggle('hidden', !lib.showExif);
+    renderExifOptions();
+  };
+  {
+    const num = (id, key) => {
+      $(id).oninput = (e) => {
+        const v = e.target.value === '' ? null : Number(e.target.value);
+        lib.filter.ex[key] = Number.isFinite(v) ? v : null;
+        renderExifOptions();
+        refreshView();
+      };
+    };
+    num('lf-iso-min', 'isoMin'); num('lf-iso-max', 'isoMax');
+    num('lf-focal-min', 'focalMin'); num('lf-focal-max', 'focalMax');
+    num('lf-f-min', 'fMin'); num('lf-f-max', 'fMax');
+    const str = (id, key) => { $(id).onchange = (e) => { lib.filter.ex[key] = e.target.value; renderExifOptions(); refreshView(); }; };
+    str('lf-camera', 'camera'); str('lf-lens', 'lens'); str('lf-keyword', 'keyword');
+    str('lf-date-from', 'dateFrom'); str('lf-date-to', 'dateTo');
+    $('lf-clear').onclick = () => {
+      lib.filter.ex = { ...EXIF_FILTER_DEFAULT };
+      for (const id of ['lf-iso-min', 'lf-iso-max', 'lf-focal-min', 'lf-focal-max', 'lf-f-min', 'lf-f-max', 'lf-date-from', 'lf-date-to']) $(id).value = '';
+      renderExifOptions();
+      refreshView();
+    };
+    for (const el of document.querySelectorAll('#lib-exif input')) el.addEventListener('keydown', (e) => e.stopPropagation());
+  }
+
+  // ---------- Bộ sưu tập ----------
+  async function loadCollections() {
+    if (!invoke) return;
+    lib.collections = await invoke('collection_list').catch(() => []);
+    renderCollections();
+  }
+
+  function renderCollections() {
+    const ul = $('col-list');
+    ul.innerHTML = '';
+    const cur = lib.folder && lib.folder.collection;
+    for (const c of lib.collections) {
+      const li = document.createElement('li');
+      li.innerHTML = '<span class="name"></span><span class="n"></span><button class="ren" title="Đổi tên">✎</button><button class="x" title="Xoá bộ sưu tập (ảnh giữ nguyên)">✕</button>';
+      li.querySelector('.name').textContent = c.name;
+      li.querySelector('.n').textContent = c.photo_count || '';
+      li.title = c.name;
+      if (cur === c.id) li.classList.add('current');
+      li.onclick = () => openFolder(COLLECTION + c.id);
+      li.querySelector('.ren').onclick = (e) => { e.stopPropagation(); nameInput(li, c.name, (v) => invoke('collection_rename', { id: c.id, name: v })); };
+      const x = li.querySelector('.x');
+      x.onclick = async (e) => {
+        e.stopPropagation();
+        // Nhấp hai lần để xoá.
+        if (!x.classList.contains('confirm')) {
+          x.classList.add('confirm');
+          x.textContent = 'Xoá?';
+          setTimeout(() => { x.classList.remove('confirm'); x.textContent = '✕'; }, 3000);
+          return;
+        }
+        await invoke('collection_delete', { id: c.id }).catch((err) => showError('Không xoá được bộ sưu tập', err));
+        await loadCollections();
+        if (cur === c.id) openCatalog(null);
+      };
+      ul.appendChild(li);
+    }
+    $('col-hint').classList.toggle('hidden', lib.collections.length > 0);
+    const sel = $('col-add');
+    sel.innerHTML = '<option value="">Thêm vào bộ sưu tập…</option>' + lib.collections.map(() => '<option></option>').join('') + '<option value="new">+ Bộ sưu tập mới…</option>';
+    lib.collections.forEach((c, i) => { const o = sel.options[i + 1]; o.value = String(c.id); o.textContent = c.name; });
+  }
+
+  // Ô nhập tên tại chỗ; `save(tên)` trả về Promise.
+  function nameInput(li, value, save) {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.value = value;
+    input.maxLength = 120;
+    li.innerHTML = '';
+    li.onclick = null;
+    li.appendChild(input);
+    input.focus();
+    input.select();
+    let done = false;
+    const finish = async (ok) => {
+      if (done) return;
+      done = true;
+      const v = input.value.trim();
+      if (ok && v && v !== value) {
+        try { await save(v); } catch (e) { showError('Không lưu được bộ sưu tập', e); }
+      }
+      await loadCollections();
+    };
+    input.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); };
+    input.onblur = () => finish(true);
+  }
+
+  function newCollection(addPaths = []) {
+    const li = document.createElement('li');
+    $('col-list').prepend(li);
+    $('col-hint').classList.add('hidden');
+    nameInput(li, '', async (name) => {
+      const id = await invoke('collection_create', { name });
+      if (addPaths.length) await addToCollection(id, addPaths);
+    });
+  }
+
+  async function addToCollection(id, paths) {
+    if (!paths.length) return;
+    try {
+      const n = await invoke('collection_add', { id, paths });
+      localStorage.setItem(LAST_COL_KEY, String(id));
+      const c = lib.collections.find((x) => x.id === id);
+      $('status-render').textContent = `Đã thêm ${n} ảnh vào bộ sưu tập${c ? ` "${c.name}"` : ''}`;
+      await loadCollections();
+    } catch (e) {
+      showError('Không thêm được vào bộ sưu tập', e);
+    }
+  }
+
+  $('col-new').onclick = () => newCollection();
+  $('col-add').onchange = (e) => {
+    const v = e.target.value;
+    e.target.value = '';
+    if (v === 'new') newCollection(targets());
+    else if (v) addToCollection(Number(v), targets());
+  };
+  $('col-remove').onclick = async () => {
+    const id = lib.folder && lib.folder.collection;
+    if (!id) return;
+    await invoke('collection_remove', { id, paths: targets() }).catch((e) => showError('Không bỏ được khỏi bộ sưu tập', e));
+    await loadCollections();
+    reload();
+  };
 
   // ---------- Chuyển chế độ ----------
   async function setActive(on) {
@@ -801,7 +1131,7 @@ window.Library = (() => {
 
   window.addEventListener('keydown', (e) => {
     const t = e.target;
-    const typing = (t instanceof HTMLInputElement && (t.type === 'text' || t.type === 'search')) || t instanceof HTMLTextAreaElement;
+    const typing = (t instanceof HTMLInputElement && ['text', 'search', 'number', 'date'].includes(t.type)) || t instanceof HTMLTextAreaElement;
     if (typing) { if (e.key === 'Escape') t.blur(); return; }
     // Hộp thoại (xuất, sao chép thiết lập) đang mở: phím thuộc về hộp thoại.
     if (document.querySelector('dialog[open]')) return;
@@ -828,6 +1158,14 @@ window.Library = (() => {
     if (plain && k === 'p') { e.preventDefault(); setFlag('pick'); return; }
     if (plain && k === 'x') { e.preventDefault(); setFlag('reject'); return; }
     if (plain && k === 'u') { e.preventDefault(); setMeta(targets(), { flag: null }); return; }
+    if (plain && k === 'k' && targets().length) { e.preventDefault(); $('kw-input').focus(); return; }
+    if (plain && k === 'b' && targets().length) {
+      e.preventDefault();
+      const id = Number(localStorage.getItem(LAST_COL_KEY));
+      if (lib.collections.some((c) => c.id === id)) addToCollection(id, targets());
+      else newCollection(targets());
+      return;
+    }
     const lc = LABEL_COLORS.find((l) => l.key === e.key);
     if (lc && plain) { e.preventDefault(); toggleLabel(lc.id); return; }
     switch (e.key) {
@@ -848,6 +1186,7 @@ window.Library = (() => {
   renderFilterBar();
   renderRecent();
   loadRoots();
+  loadCollections();
   renderAfterView();
 
   $('lib-export').onclick = () => Exporter.openBatch(targets());

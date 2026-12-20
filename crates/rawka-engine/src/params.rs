@@ -789,6 +789,9 @@ pub struct Sidecar {
     /// Snapshot: các trạng thái có tên do người dùng lưu, độc lập với lịch sử.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub snapshots: Vec<Snapshot>,
+    /// Từ khoá đặt trong Rawka. `None` = chưa đặt (thư viện dùng `dc:subject` của file XMP).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keywords: Option<Vec<String>>,
 }
 
 /// Một trạng thái chỉnh sửa có tên ("Snapshot" của Lightroom).
@@ -817,7 +820,13 @@ impl Sidecar {
             history_index,
             library: LibraryMeta::default(),
             snapshots: Vec::new(),
+            keywords: None,
         }
+    }
+
+    pub fn with_keywords(mut self, keywords: Option<Vec<String>>) -> Self {
+        self.keywords = keywords;
+        self
     }
 
     pub fn with_library(mut self, library: LibraryMeta) -> Self {
@@ -868,9 +877,13 @@ pub fn write_sidecar(raw_path: &Path, sc: &Sidecar) -> std::io::Result<()> {
 
 /// Ghi tham số, giữ nguyên lịch sử và thông tin thư viện đã có trong sidecar.
 pub fn save_sidecar(raw_path: &Path, params: &EditParams) -> std::io::Result<()> {
-    let (history, idx, lib, snaps) =
-        load_sidecar_full(raw_path).map(|s| (s.history, s.history_index, s.library, s.snapshots)).unwrap_or_default();
-    write_sidecar(raw_path, &Sidecar::new(params.clone(), history, idx).with_library(lib).with_snapshots(snaps))
+    let (history, idx, lib, snaps, kw) = load_sidecar_full(raw_path)
+        .map(|s| (s.history, s.history_index, s.library, s.snapshots, s.keywords))
+        .unwrap_or_default();
+    write_sidecar(
+        raw_path,
+        &Sidecar::new(params.clone(), history, idx).with_library(lib).with_snapshots(snaps).with_keywords(kw),
+    )
 }
 
 /// Ghi tham số kèm lịch sử (giữ nguyên thông tin thư viện).
@@ -880,10 +893,10 @@ pub fn save_sidecar_with_history(
     history: PackedHistory,
     history_index: usize,
 ) -> std::io::Result<()> {
-    let (lib, snaps) = load_extras(raw_path);
+    let (lib, snaps, kw) = load_extras(raw_path);
     write_sidecar(
         raw_path,
-        &Sidecar::new(params.clone(), history, history_index).with_library(lib).with_snapshots(snaps),
+        &Sidecar::new(params.clone(), history, history_index).with_library(lib).with_snapshots(snaps).with_keywords(kw),
     )
 }
 
@@ -893,15 +906,45 @@ pub fn save_sidecar_with_history(
 struct SidecarExtras {
     library: LibraryMeta,
     snapshots: Vec<Snapshot>,
+    keywords: Option<Vec<String>>,
 }
 
-/// Sao/nhãn và snapshot đã lưu (bỏ qua lịch sử khi đọc).
-fn load_extras(raw_path: &Path) -> (LibraryMeta, Vec<Snapshot>) {
+/// Sao/nhãn, snapshot và từ khoá đã lưu (bỏ qua lịch sử khi đọc).
+fn load_extras(raw_path: &Path) -> (LibraryMeta, Vec<Snapshot>, Option<Vec<String>>) {
     std::fs::read_to_string(sidecar_path(raw_path))
         .ok()
         .and_then(|t| serde_json::from_str::<SidecarExtras>(&t).ok())
-        .map(|e| (e.library.sanitized(), e.snapshots))
+        .map(|e| (e.library.sanitized(), e.snapshots, e.keywords))
         .unwrap_or_default()
+}
+
+/// Chuẩn hoá danh sách từ khoá: bỏ khoảng trắng thừa, bỏ rỗng và trùng (không phân biệt hoa thường),
+/// giữ thứ tự.
+pub fn clean_keywords<I: IntoIterator<Item = S>, S: AsRef<str>>(kw: I) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for k in kw {
+        let k: String = k.as_ref().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect();
+        if !k.is_empty() && !out.iter().any(|o| o.to_lowercase() == k.to_lowercase()) {
+            out.push(k);
+        }
+    }
+    out.truncate(200);
+    out
+}
+
+/// Ghi từ khoá, giữ nguyên phần còn lại của sidecar (tạo sidecar nếu chưa có).
+pub fn save_keywords(raw_path: &Path, keywords: Vec<String>) -> std::io::Result<()> {
+    let kw = Some(clean_keywords(keywords));
+    let sc = match load_sidecar_full(raw_path) {
+        Some(sc) => sc.with_keywords(kw),
+        None => {
+            if sidecar_path(raw_path).exists() {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "sidecar không đọc được"));
+            }
+            Sidecar::new(EditParams::default(), PackedHistory::default(), 0).with_keywords(kw)
+        }
+    };
+    write_sidecar(raw_path, &sc)
 }
 
 /// Thay danh sách snapshot, giữ nguyên phần còn lại của sidecar (tạo sidecar nếu chưa có).
@@ -929,6 +972,14 @@ pub fn save_snapshots(raw_path: &Path, mut snapshots: Vec<Snapshot>) -> std::io:
 struct SidecarSummary {
     params: EditParams,
     library: LibraryMeta,
+    keywords: Option<Vec<String>>,
+}
+
+/// Như `load_summary`, kèm từ khoá đặt trong Rawka (`None` = chưa đặt).
+pub fn load_listing(raw_path: &Path) -> Option<(LibraryMeta, EditParams, Option<Vec<String>>)> {
+    let text = std::fs::read_to_string(sidecar_path(raw_path)).ok()?;
+    let s = serde_json::from_str::<SidecarSummary>(&text).ok()?;
+    Some((s.library.sanitized(), s.params.sanitized(), s.keywords))
 }
 
 /// Sao/nhãn màu và tham số của ảnh, đọc nhanh (bỏ qua lịch sử).

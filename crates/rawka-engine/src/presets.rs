@@ -99,9 +99,9 @@ pub fn apply_partial_to_file(raw_path: &Path, label: &str, partial: &Map<String,
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "không thấy file"));
     }
     let sc = params::load_sidecar_full(raw_path);
-    let (base, mut history, idx, lib, snaps) = match sc {
-        Some(s) => (s.params, s.history, s.history_index, s.library, s.snapshots),
-        None => (EditParams::default(), PackedHistory::default(), 0, Default::default(), Vec::new()),
+    let (base, mut history, idx, lib, snaps, kw) = match sc {
+        Some(s) => (s.params, s.history, s.history_index, s.library, s.snapshots, s.keywords),
+        None => (EditParams::default(), PackedHistory::default(), 0, Default::default(), Vec::new(), None),
     };
     if history.is_empty() {
         history.push("Mở ảnh", &base);
@@ -111,7 +111,10 @@ pub fn apply_partial_to_file(raw_path: &Path, label: &str, partial: &Map<String,
     let next = merge(&base, partial);
     history.push(label, &next);
     let idx = history.len() - 1;
-    params::write_sidecar(raw_path, &Sidecar::new(next, history, idx).with_library(lib).with_snapshots(snaps))
+    params::write_sidecar(
+        raw_path,
+        &Sidecar::new(next, history, idx).with_library(lib).with_snapshots(snaps).with_keywords(kw),
+    )
 }
 
 #[cfg(test)]
