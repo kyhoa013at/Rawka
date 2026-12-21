@@ -1,4 +1,4 @@
-// Mặt nạ chỉnh cục bộ: cọ vẽ, gradient thẳng, gradient tròn, bầu trời tự động.
+// Mặt nạ chỉnh cục bộ: cọ vẽ, gradient thẳng, gradient tròn, bầu trời tự động, chủ thể (AI).
 //
 // Nạp sau main.js và dùng chung các biến toàn cục của nó (state, view, requestRender, commit, ...).
 // Mặt nạ nằm trong state.params.masks (khớp rawka-engine/src/masks.rs). Toạ độ lưu trong không gian
@@ -12,6 +12,7 @@ const MASK_KINDS = {
   linear: { name: 'Gradient thẳng', color: '#5a8af0' },
   radial: { name: 'Gradient tròn', color: '#4cc060' },
   sky: { name: 'Bầu trời', color: '#2fc0c8' },
+  subject: { name: 'Chủ thể', color: '#d65fd0' },
 };
 const MASK_ADJUST_DEFAULT = Object.freeze({
   exposure: 0, temperature: 0, tint: 0, contrast: 0, highlights: 0, shadows: 0, saturation: 0,
@@ -321,7 +322,8 @@ function syncMasks() {
     $('mask-overlay-toggle').checked = mk.overlay;
     const brushHint = 'Kéo trên ảnh để vẽ. Giữ Alt để xoá, phím [ ] đổi cỡ cọ, giữ Space để kéo ảnh.';
     $('mask-shape-hint').textContent = mk.tool === 'shape' ? MASK_SHAPE_HINTS[m.kind]
-      : m.kind === 'sky' ? `Bầu trời được nhận diện tự động; dùng Vẽ/Xoá để sửa chỗ chưa đúng. ${brushHint}` : brushHint;
+      : m.kind === 'sky' ? `Bầu trời được nhận diện tự động; dùng Vẽ/Xoá để sửa chỗ chưa đúng. ${brushHint}`
+      : m.kind === 'subject' ? `Chủ thể được AI nhận diện; dùng Vẽ/Xoá để sửa chỗ chưa đúng, Đảo để chỉnh nền. ${brushHint}` : brushHint;
   }
   for (const s of Object.values(mSliders)) s.set(s.read() ?? 0);
   drawMaskOverlay();
@@ -347,7 +349,14 @@ function renameMask(i, el) {
   input.onblur = () => done(true);
 }
 
-for (const b of document.querySelectorAll('#mask-add button')) b.onclick = () => newMask(b.dataset.add);
+for (const b of document.querySelectorAll('#mask-add button')) {
+  b.onclick = async () => {
+    const kind = b.dataset.add;
+    // Chủ thể: cần mô hình AI (tải lần đầu, có hỏi).
+    if (kind === 'subject' && !(window.AI && await AI.ensure('subject'))) return;
+    newMask(kind);
+  };
+}
 for (const b of document.querySelectorAll('#mask-tools button')) {
   b.onclick = () => { mk.tool = b.dataset.tool; syncMasks(); };
 }

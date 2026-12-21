@@ -192,6 +192,7 @@
           <button data-add="linear" title="Chuyển dần theo một hướng (bầu trời, mặt đất)">+ Thẳng</button>
           <button data-add="radial" title="Vùng tròn/elip mềm (chủ thể, làm tối góc)">+ Tròn</button>
           <button data-add="sky" title="Tự nhận diện bầu trời">+ Bầu trời</button>
+          <button data-add="subject" title="Tự nhận diện chủ thể (người, vật chính) bằng AI chạy trên máy">+ Chủ thể</button>
         </div>
         <ul id="mask-list" class="mask-list"></ul>
         <div id="mask-empty" class="hint">Thêm mặt nạ để chỉnh riêng một vùng của ảnh.</div>
@@ -379,6 +380,7 @@
         <div class="slider compact" data-key="sharpen_masking" data-min="0" data-max="100" data-step="1" data-label="Che mép" title="Chỉ làm nét ở cạnh rõ, bỏ qua vùng phẳng (trời, da)."></div>
         <div class="slider" data-key="nr_luma" data-min="0" data-max="100" data-step="1" data-label="Giảm nhiễu"></div>
         <div class="slider" data-key="nr_chroma" data-min="0" data-max="100" data-step="1" data-label="Giảm nhiễu màu"></div>
+        <button id="btn-ai-denoise" class="wide" title="Khử nhiễu bằng AI chạy trên máy, tạo một file DNG mới cạnh ảnh gốc (giữ chỉnh sửa hiện tại)">Khử nhiễu AI…</button>
         <label class="field">Demosaic
           <select id="demosaic" title="Thuật toán dựng màu từ cảm biến Bayer (đổi sẽ giải mã lại ảnh)">
             <option value="rcd">RCD (khuyên dùng)</option>
@@ -547,6 +549,51 @@
     </form>
   </dialog>
 
+  <dialog id="ai-dialog" class="export-dialog">
+    <form onsubmit="return false">
+      <h2 id="ai-title">Tải mô hình AI</h2>
+      <div id="ai-sub" class="hint"></div>
+      <div id="ai-items" class="copy-groups"></div>
+      <div id="ai-dir" class="hint"></div>
+      <div id="ai-progress" class="exp-progress hidden">
+        <progress id="ai-bar" value="0" max="1"></progress>
+        <div id="ai-status" class="hint"></div>
+      </div>
+      <div class="exp-actions">
+        <button type="button" id="ai-cancel">Huỷ</button>
+        <button type="button" id="ai-go" class="primary">Tải về</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="ai-settings" class="export-dialog">
+    <form onsubmit="return false">
+      <h2>Cài đặt AI</h2>
+      <div id="ai-device" class="hint"></div>
+      <ul id="ai-packs" class="ai-packs"></ul>
+      <div id="ai-settings-dir" class="hint"></div>
+      <div class="exp-actions"><button type="button" id="ai-settings-close" class="primary">Đóng</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="denoise-dialog" class="export-dialog">
+    <form onsubmit="return false">
+      <h2>Khử nhiễu AI</h2>
+      <div class="hint">Tạo file <b>…-Denoise.dng</b> cạnh ảnh gốc, mang theo chỉnh sửa hiện tại (giảm nhiễu thường được tắt). Ảnh gốc giữ nguyên.</div>
+      <label class="field">Mức khử nhiễu <span class="exp-q"><input id="dn-amount" type="range" min="10" max="100" step="5" value="50" /> <span id="dn-amount-val">50</span></span></label>
+      <div id="dn-est" class="hint"></div>
+      <div id="dn-progress" class="exp-progress hidden">
+        <progress id="dn-bar" value="0" max="1"></progress>
+        <div id="dn-status" class="hint"></div>
+      </div>
+      <div class="exp-actions">
+        <button type="button" id="dn-settings" class="link">Cài đặt AI…</button>
+        <button type="button" id="dn-cancel">Huỷ</button>
+        <button type="button" id="dn-go" class="primary">Khử nhiễu</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="merge-dialog" class="export-dialog">
     <form onsubmit="return false">
       <h2 id="merge-title">Ghép ảnh</h2>
@@ -667,5 +714,6 @@
   <script src="snapshots.js"></script>
   <script src="grading.js"></script>
   <script src="merge.js"></script>
+  <script src="ai.js"></script>
 </body>
 </html>

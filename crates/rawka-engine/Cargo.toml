@@ -24,3 +24,9 @@ jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 flate2 = "1"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 ab_glyph = "0.2"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-23", "onednn", "cuda", "directml", "coreml"] }
+ureq = "3"
+sha2 = "0.11"
+libloading = "0.8"
+tar = "0.4"
+zip = { version = "9", default-features = false, features = ["deflate"] }

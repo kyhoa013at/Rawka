@@ -40,6 +40,15 @@ pub enum MaskKind {
     Radial,
     /// Bầu trời phát hiện tự động (tinh chỉnh thêm bằng cọ).
     Sky,
+    /// Chủ thể nhận diện bằng AI (cần mô hình; tinh chỉnh thêm bằng cọ).
+    Subject,
+}
+
+impl MaskKind {
+    /// Vùng phát hiện tự động từ ảnh: raster tính sẵn, đảo bằng cách đảo raster.
+    pub fn is_detected(self) -> bool {
+        matches!(self, MaskKind::Sky | MaskKind::Subject)
+    }
 }
 
 /// Gradient thẳng: tác dụng đủ ở điểm đầu (x0, y0), giảm dần tới 0 ở điểm cuối (x1, y1).
@@ -250,7 +259,7 @@ impl Mask {
 
     /// Mặt nạ cần raster (nét cọ hoặc bầu trời).
     pub fn needs_raster(&self) -> bool {
-        self.kind == MaskKind::Sky || !self.strokes.is_empty()
+        self.kind.is_detected() || !self.strokes.is_empty()
     }
 }
 
@@ -727,21 +736,21 @@ impl Locals {
                     c.shape1[1] = 1.0 / (r.ry * long).max(1e-3);
                     c.shape1[2] = 1.0 - (r.feather / 100.0).max(0.01);
                 }
-                MaskKind::Brush | MaskKind::Sky => {}
+                MaskKind::Brush | MaskKind::Sky | MaskKind::Subject => {}
             }
-            if m.invert && m.kind != MaskKind::Sky {
+            if m.invert && !m.kind.is_detected() {
                 c.flags |= FLAG_INVERT;
             }
             if m.needs_raster() {
                 if let Some(Some(r)) = rasters.get(i) {
                     c.flags |= FLAG_RASTER;
-                    if m.kind == MaskKind::Sky {
+                    if m.kind.is_detected() {
                         c.flags |= FLAG_RASTER_ABS;
                     }
                     c.raster = out.rasters.len();
                     out.rasters.push(Arc::clone(r));
-                } else if m.kind == MaskKind::Sky {
-                    // Chưa có raster bầu trời: coi như trống.
+                } else if m.kind.is_detected() {
+                    // Chưa có raster (vd. chưa tải mô hình chủ thể): coi như trống.
                     c.flags |= FLAG_RASTER_ABS;
                     c.raster = usize::MAX;
                 }

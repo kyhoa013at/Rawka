@@ -503,6 +503,95 @@ fn cancel_merge() {
     MERGE_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
+// ---------- AI (chủ thể, khử nhiễu) ----------
+
+static AI_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[derive(Clone, Serialize)]
+struct AiProgress {
+    id: String,
+    done: u64,
+    total: u64,
+}
+
+#[tauri::command]
+async fn ai_status() -> Result<rawka_engine::ai::AiStatus, String> {
+    blocking(|| Ok(rawka_engine::ai::status())).await
+}
+
+/// Tải và cài một gói chạy (`kind` = "pack") hoặc một mô hình (`kind` = "model"). Phát sự kiện
+/// "ai-progress".
+#[tauri::command]
+async fn ai_install(kind: String, id: String, app: tauri::AppHandle) -> Result<rawka_engine::ai::AiStatus, String> {
+    use rawka_engine::ai;
+    use std::sync::atomic::Ordering;
+    AI_CANCEL.store(false, Ordering::SeqCst);
+    blocking(move || {
+        let report = |done: u64, total: u64| {
+            let _ = app.emit("ai-progress", AiProgress { id: id.clone(), done, total });
+        };
+        match kind.as_str() {
+            "pack" => {
+                let p = ai::pack_by_id(&id).ok_or_else(|| format!("không có gói {id} cho máy này"))?;
+                ai::install_pack(p, &AI_CANCEL, &report)
+            }
+            "model" => {
+                let m = ai::model_by_id(&id).ok_or_else(|| format!("không có mô hình {id}"))?;
+                ai::download(m, &AI_CANCEL, &report)
+            }
+            _ => return Err(format!("loại không hỗ trợ: {kind}")),
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(ai::status())
+    })
+    .await
+}
+
+#[tauri::command]
+fn ai_cancel() {
+    AI_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[tauri::command]
+async fn ai_remove_pack(id: String) -> Result<rawka_engine::ai::AiStatus, String> {
+    use rawka_engine::ai;
+    blocking(move || {
+        let p = ai::pack_by_id(&id).ok_or_else(|| format!("không có gói {id}"))?;
+        ai::remove_pack(p).map_err(|e| e.to_string())?;
+        Ok(ai::status())
+    })
+    .await
+}
+
+/// Khử nhiễu AI ảnh `path` ra DNG mới cạnh ảnh gốc (thêm vào danh mục). Phát "merge-progress";
+/// huỷ bằng `cancel_merge`.
+#[tauri::command]
+async fn ai_denoise(
+    path: String,
+    strength: f32,
+    app: tauri::AppHandle,
+    cat: State<'_, SharedCatalog>,
+) -> Result<rawka_engine::merge::MergeResult, String> {
+    use std::sync::atomic::Ordering;
+    MERGE_CANCEL.store(false, Ordering::SeqCst);
+    let cat = Arc::clone(&cat);
+    blocking(move || {
+        let src = PathBuf::from(&path);
+        let report = |step: &str, frac: f32| {
+            let _ = app.emit("merge-progress", MergeProgress { step: step.into(), frac });
+        };
+        let prog = rawka_engine::merge::Progress { cancel: &MERGE_CANCEL, report: &report };
+        let r = rawka_engine::ai::denoise_to_dng(&src, strength, &prog).map_err(|e| e.to_string())?;
+        if let Ok(mut c) = cat.lock() {
+            if let Err(e) = c.add_beside(Path::new(&r.path), &src) {
+                log::warn!("không thêm được {} vào danh mục: {e}", r.path);
+            }
+        }
+        Ok(r)
+    })
+    .await
+}
+
 // ---------- Thư viện ảnh ----------
 
 /// Thư mục mở mặc định của thư viện: thư mục Ảnh của người dùng, không có thì thư mục nhà.
@@ -790,6 +879,10 @@ fn main() {
                 .map(|d| d.join("thumbs"))
                 .unwrap_or_else(|_| std::env::temp_dir().join("rawka-thumbs"));
             app.manage(Arc::new(ThumbCache::new(dir)));
+            // Mô hình AI và thư viện chạy (ONNX Runtime, CUDA…) tải về thư mục dữ liệu.
+            if let Ok(d) = app.path().app_data_dir() {
+                rawka_engine::ai::set_models_dir(d.join("ai"));
+            }
             // Catalog trong thư mục dữ liệu của ứng dụng; mở lỗi thì dùng catalog tạm trong bộ nhớ.
             let db = app.path().app_data_dir().map(|d| d.join("catalog.sqlite"));
             let cat = match db
@@ -838,6 +931,11 @@ fn main() {
             cancel_export,
             merge_photos,
             cancel_merge,
+            ai_status,
+            ai_install,
+            ai_cancel,
+            ai_remove_pack,
+            ai_denoise,
             library_home,
             library_scan,
             library_thumb,

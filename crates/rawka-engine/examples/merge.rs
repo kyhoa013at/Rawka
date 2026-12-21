@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let files: Vec<PathBuf> = a[3..].iter().map(PathBuf::from).collect();
+    let files: Vec<PathBuf> = a.iter().skip(3).map(PathBuf::from).collect();
     if a[1] == "info" {
         for f in a[2..].iter() {
             let m = rawka_sys::read_info(f).unwrap();
@@ -18,6 +18,7 @@ fn main() {
     let prog = Progress { cancel: &cancel, report: &report };
     let out = PathBuf::from(&a[2]);
     let r = match a[1].as_str() {
+        "denoise" => rawka_engine::ai::denoise_to_dng(&out, a.get(3).and_then(|v| v.parse().ok()).unwrap_or(100.0), &prog),
         "hdr" => merge::merge_hdr(&files, HdrOptions::default(), &out, &prog),
         "pano" | "pano-sph" | "pano-persp" => {
             let projection = match a[1].as_str() {

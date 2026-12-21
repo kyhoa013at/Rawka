@@ -114,7 +114,7 @@ pub fn output_path(first: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Ghi DNG (từ ảnh Rec.2020 tuyến tính đã cân trắng của khung tham chiếu) và sidecar.
-fn finish(
+pub(crate) fn finish(
     mut rgb: Vec<f32>,
     w: u32,
     h: u32,

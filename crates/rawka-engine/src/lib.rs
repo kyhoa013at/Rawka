@@ -23,6 +23,7 @@ pub mod heal;
 pub mod history;
 pub mod library;
 pub mod localcontrast;
+pub mod ai;
 pub mod masks;
 pub mod merge;
 pub mod params;
@@ -245,7 +246,37 @@ impl Session {
                 continue;
             }
             let sky = m.kind == MaskKind::Sky;
-            let base_key = (fw, fh, sky, sky && m.invert, if sky { Some(up) } else { None });
+            let subject = m.kind == MaskKind::Subject;
+            // Chủ thể: cần mô hình AI; chưa có thì mặt nạ trống (không chặn xem trước).
+            let subject_raster = if subject {
+                let key = ai::subject_key(&self.path, fw, fh);
+                match ai::cached_subject(&key) {
+                    Some(r) => Some(r),
+                    None if ai::model_ready(&ai::SUBJECT) => match ai::subject_mask(&key, &self.preview, fw, fh) {
+                        Ok(r) => Some(r),
+                        Err(e) => {
+                            log::warn!("nhận diện chủ thể lỗi: {e}");
+                            None
+                        }
+                    },
+                    None => None,
+                }
+            } else {
+                None
+            };
+            if subject && subject_raster.is_none() {
+                out.push(None);
+                continue;
+            }
+            let detected = sky || subject;
+            let base_key = (
+                fw,
+                fh,
+                sky,
+                subject_raster.as_ref().map(|r| r.id),
+                detected && m.invert,
+                if sky { Some(up) } else { None },
+            );
             // Băm thẳng bit của toạ độ: hàm này chạy mỗi khung xem trước, không nên tuần tự hoá JSON.
             let key_of = |strokes: &[masks::Stroke]| {
                 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -265,8 +296,11 @@ impl Session {
             let mut raster = match prefix_key.and_then(|k| self.mask_cache.get(&k)) {
                 Some(prefix) => (**prefix).clone(),
                 None => {
-                    let mut r = if sky {
-                        let mut r = (*self.sky(up)).clone();
+                    let mut r = if detected {
+                        let mut r = match &subject_raster {
+                            Some(sr) => (**sr).clone(),
+                            None => (*self.sky(up)).clone(),
+                        };
                         if m.invert {
                             r.data.iter_mut().for_each(|v| *v = 1.0 - *v);
                         }
@@ -336,6 +370,13 @@ fn decode(path: &Path, d: &DecodeSettings) -> Result<(LinearImage, Metadata)> {
         }
     }
     Ok((img, meta))
+}
+
+/// Giải mã đầy đủ theo demosaic + khôi phục vùng cháy của `p`, không hồ sơ DCP (dữ liệu giữ
+/// đúng ma trận LibRaw để đổi ngược về không gian máy ảnh, vd. khi ghi DNG).
+pub(crate) fn decode_linear(path: &Path, p: &EditParams) -> Result<(LinearImage, Metadata)> {
+    let d = DecodeSettings { profile: String::new(), ..DecodeSettings::of(p) };
+    decode(path, &d)
 }
 
 /// Ảnh mẫu từ một file RAW khác: đã chỉnh thì develop nhanh (nửa kích thước, chỉ phần màu toàn
