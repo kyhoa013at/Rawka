@@ -3069,7 +3069,7 @@ dependencies = [
 
 [[package]]
 name = "rawka-app"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "env_logger",
  "log",
@@ -3083,7 +3083,7 @@ dependencies = [
 
 [[package]]
 name = "rawka-engine"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "ab_glyph",
  "bytemuck",
@@ -3109,7 +3109,7 @@ dependencies = [
 
 [[package]]
 name = "rawka-sys"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "cmake",
  "pkg-config",

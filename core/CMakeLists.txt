@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(rawka_core VERSION 0.1.0 LANGUAGES CXX)
+project(rawka_core VERSION 0.7.0 LANGUAGES CXX)
 
 # Lõi C++ của Rawka: giải mã RAW (LibRaw), quản lý màu (LittleCMS),
 # sửa lỗi ống kính (Lensfun). Xuất một C API nhỏ trong include/rawka_core.h.

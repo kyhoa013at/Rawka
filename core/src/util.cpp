@@ -8,7 +8,7 @@
 
 extern "C" const char* rk_version(void) {
     static const std::string v = [] {
-        std::string s = "0.1.0 (LibRaw ";
+        std::string s = "0.7.0 (LibRaw ";
         s += rawka::libraw_version_string();
         int lcms = cmsGetEncodedCMMversion();
         s += ", lcms " + std::to_string(lcms / 1000) + "." + std::to_string((lcms % 1000) / 10);

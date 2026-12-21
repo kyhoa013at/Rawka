@@ -1,7 +1,7 @@
 {
   "name": "rawka",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.7.0",
   "description": "Rawka — trình chỉnh ảnh RAW (C++ + Rust + Tauri)",
   "scripts": {
     "tauri": "tauri",
