@@ -1791,7 +1791,17 @@ function setBusy(on, text) {
 
 function showError(title, e) {
   console.error(title, e);
-  $('status-render').textContent = `${title}: ${e}`;
+  const full = `${title}: ${e}`;
+  $('status-render').textContent = full;
+  $('status-render').title = full;
+}
+
+/** Lỗi dễ hiểu cho người dùng từ lỗi thư viện (ONNX Runtime, CUDA…); không nhận ra thì giữ nguyên. */
+function friendlyError(e) {
+  const m = String(e);
+  if (/allocate memory|out of memory|E_OUTOFMEMORY/i.test(m)) return 'GPU không đủ bộ nhớ. Đóng bớt ứng dụng dùng GPU rồi thử lại.';
+  if (/No space left|EDQUOT|quota/i.test(m)) return 'Ổ đĩa đầy.';
+  return m;
 }
 
 // ---------- Sự kiện ----------

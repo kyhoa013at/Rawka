@@ -101,7 +101,7 @@ window.AI = (() => {
       if (st.restart_needed) $('status-render').textContent = 'Đã cài gói GPU: khởi động lại Rawka để AI chạy trên GPU.';
       finish(true);
     } catch (e) {
-      if (!String(e).includes('đã huỷ')) showError('Tải mô hình AI thất bại', e);
+      if (!String(e).includes('đã huỷ')) { $('ai-status').textContent = `Thất bại: ${friendlyError(e)}`; showError('Tải mô hình AI thất bại', e); }
       finish(false);
     } finally {
       unlisten();
@@ -206,8 +206,12 @@ window.AI = (() => {
       if (window.Library) Library.reload(r.path);
       openPath(r.path);
     } catch (e) {
-      if (!String(e).includes('đã huỷ')) showError('Khử nhiễu AI thất bại', e);
-      else dnDlg.close();
+      if (String(e).includes('đã huỷ')) dnDlg.close();
+      else {
+        // Báo ngay trong hộp thoại (người dùng đang nhìn vào đó), chi tiết ở thanh trạng thái.
+        $('dn-status').textContent = `Thất bại: ${friendlyError(e)}`;
+        showError('Khử nhiễu AI thất bại', e);
+      }
     } finally {
       unlisten();
       dnRunning = false;

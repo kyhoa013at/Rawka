@@ -13,7 +13,6 @@ use crate::{EngineError, Result};
 use rawka_sys::LinearImage;
 use rayon::prelude::*;
 use serde::Serialize;
-use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -735,24 +734,39 @@ fn builder(rt: &Runtime) -> Result<ort::session::builder::SessionBuilder> {
         .map_err(ort_err)
 }
 
-/// Phiên suy luận (mỗi mô hình một phiên, giữ lại cho lần sau).
-fn session(spec: &ModelSpec) -> Result<Arc<Mutex<ort::session::Session>>> {
+/// Phiên suy luận đang giữ: mỗi lúc chỉ một mô hình, để mô hình này không chiếm VRAM của mô hình
+/// kia (card 4 GB còn phải chia với xem trước Vulkan). `cpu`: phiên đã phải lùi về CPU.
+struct Loaded {
+    id: &'static str,
+    cpu: bool,
+    sess: Arc<Mutex<ort::session::Session>>,
+}
+static LOADED: Mutex<Option<Loaded>> = Mutex::new(None);
+
+/// Phiên cho `spec`; `force_cpu` bỏ qua GPU (sau khi GPU thiếu bộ nhớ).
+fn session(spec: &ModelSpec, force_cpu: bool) -> Result<Arc<Mutex<ort::session::Session>>> {
     use ort::ep;
-    static SESSIONS: OnceLock<Mutex<HashMap<&'static str, Arc<Mutex<ort::session::Session>>>>> = OnceLock::new();
-    let map = SESSIONS.get_or_init(Default::default);
-    if let Some(s) = map.lock().unwrap_or_else(|e| e.into_inner()).get(spec.id) {
-        return Ok(Arc::clone(s));
+    let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(l) = loaded.as_ref() {
+        if l.id == spec.id && (l.cpu || !force_cpu) {
+            return Ok(Arc::clone(&l.sess));
+        }
     }
     if !model_ready(spec) {
         return Err(EngineError::Invalid(format!("chưa tải mô hình \"{}\"", spec.title)));
     }
+    // Thả phiên cũ trước khi tạo phiên mới: bộ nhớ GPU của nó được trả lại ngay.
+    *loaded = None;
     let rt = runtime()?;
     let path = models_dir()?.join(spec.files[0].name);
     let gpu: Option<(ep::ExecutionProviderDispatch, &str)> = match rt.ep {
+        _ if force_cpu => None,
         Ep::Cuda => Some((
             ep::CUDA::default()
                 .with_conv_algorithm_search(ep::cuda::ConvAlgorithmSearch::Heuristic)
                 .with_tf32(true)
+                // Xin đúng lượng cần thay vì gấp đôi vùng nhớ mỗi lần thiếu.
+                .with_arena_extend_strategy(ep::ArenaExtendStrategy::SameAsRequested)
                 .build()
                 .error_on_failure(),
             "GPU NVIDIA (CUDA)",
@@ -774,31 +788,68 @@ fn session(spec: &ModelSpec) -> Result<Arc<Mutex<ort::session::Session>>> {
             Err(e) => log::warn!("không dùng được {label}, chạy CPU: {e}"),
         }
     }
-    let s = match s {
-        Some(s) => s,
+    let (s, cpu) = match s {
+        Some(s) => (s, false),
         None => {
             // oneDNN nếu bản ONNX Runtime có (bản hệ thống Linux), không thì CPU mặc định.
             let mut b = builder(rt)?.with_execution_providers([ep::OneDNN::default().build()]).map_err(ort_err)?;
             let sess = b.commit_from_file(&path).map_err(ort_err)?;
-            *DEVICE.lock().unwrap_or_else(|e| e.into_inner()) = Some("CPU".into());
-            sess
+            let label = if force_cpu { "CPU (GPU thiếu bộ nhớ)" } else { "CPU" };
+            *DEVICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(label.into());
+            (sess, true)
         }
     };
     let s = Arc::new(Mutex::new(s));
     let id: &'static str = MODELS.iter().find(|m| m.id == spec.id).map(|m| m.id).unwrap_or("?");
-    map.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Arc::clone(&s));
+    *loaded = Some(Loaded { id, cpu, sess: Arc::clone(&s) });
     Ok(s)
 }
 
+/// Đầu mỗi việc lớn: bỏ phiên đã lùi về CPU lần trước để thử lại GPU (bộ nhớ có thể đã rảnh).
+fn retry_gpu() {
+    let mut l = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+    if l.as_ref().is_some_and(|l| l.cpu) {
+        *l = None;
+    }
+}
+
+/// Lỗi do GPU hết bộ nhớ (CUDA/DirectML/CoreML báo khác nhau).
+fn is_oom(e: &EngineError) -> bool {
+    let m = e.to_string().to_lowercase();
+    ["failed to allocate memory", "out of memory", "cudaerrormemoryallocation", "e_outofmemory", "insufficient memory"]
+        .iter()
+        .any(|k| m.contains(k))
+}
+
 /// Chạy mô hình một đầu vào NCHW, trả về (kích thước, dữ liệu) của đầu ra thứ nhất.
-fn run(spec: &ModelSpec, shape: [usize; 4], data: Vec<f32>) -> Result<(Vec<i64>, Vec<f32>)> {
-    let s = session(spec)?;
-    let mut s = s.lock().unwrap_or_else(|e| e.into_inner());
-    let name = s.inputs().first().map(|i| i.name().to_string()).ok_or_else(|| ort_err("mô hình không có đầu vào"))?;
-    let t = ort::value::Tensor::from_array((shape, data)).map_err(ort_err)?;
-    let out = s.run(ort::inputs![name => t]).map_err(ort_err)?;
-    let (sh, v) = out[0].try_extract_tensor::<f32>().map_err(ort_err)?;
-    Ok((sh.iter().copied().collect(), v.to_vec()))
+///
+/// GPU hết bộ nhớ: thả phiên (trả VRAM) rồi thử lại một lần. Vẫn thiếu thì lùi về CPU nếu
+/// `cpu_fallback`, không thì trả lỗi để người gọi thử đầu vào nhỏ hơn (xem `is_oom`).
+fn run(spec: &ModelSpec, shape: [usize; 4], data: Vec<f32>, cpu_fallback: bool) -> Result<(Vec<i64>, Vec<f32>)> {
+    let once = |force_cpu: bool, data: Vec<f32>| -> Result<(Vec<i64>, Vec<f32>)> {
+        let s = session(spec, force_cpu)?;
+        let mut s = s.lock().unwrap_or_else(|e| e.into_inner());
+        let name = s.inputs().first().map(|i| i.name().to_string()).ok_or_else(|| ort_err("mô hình không có đầu vào"))?;
+        let t = ort::value::Tensor::from_array((shape, data)).map_err(ort_err)?;
+        let out = s.run(ort::inputs![name => t]).map_err(ort_err)?;
+        let (sh, v) = out[0].try_extract_tensor::<f32>().map_err(ort_err)?;
+        Ok((sh.iter().copied().collect(), v.to_vec()))
+    };
+    match once(false, data.clone()) {
+        Err(e) if is_oom(&e) => {
+            log::warn!("GPU thiếu bộ nhớ khi chạy \"{}\" ({}×{}), thử lại", spec.title, shape[3], shape[2]);
+            *LOADED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            match once(false, data.clone()) {
+                Err(e) if is_oom(&e) && cpu_fallback => {
+                    log::warn!("GPU vẫn thiếu bộ nhớ, chạy \"{}\" trên CPU", spec.title);
+                    *LOADED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    once(true, data)
+                }
+                r => r,
+            }
+        }
+        r => r,
+    }
 }
 
 // ------------------------------------------------------------------ chủ thể
@@ -850,7 +901,7 @@ pub fn subject_mask(key: &str, preview: &LinearImage, full_w: u32, full_h: u32) 
             input[c * n + i] = p.0[c] as f32 / mx - mean[c];
         }
     }
-    let (shape, out) = run(&SUBJECT, [1, 3, SUBJECT_EDGE, SUBJECT_EDGE], input)?;
+    let (shape, out) = run(&SUBJECT, [1, 3, SUBJECT_EDGE, SUBJECT_EDGE], input, true)?;
     let (oh, ow) = (shape[shape.len() - 2] as usize, shape[shape.len() - 1] as usize);
     let pred = &out[..ow * oh];
     let (lo, hi) = pred.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
@@ -894,8 +945,10 @@ fn eotf(v: f32) -> f32 {
     if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 
-/// Cạnh ô xử lý và lề chồng. SCUNet cần cạnh là bội của 64 (3 lần giảm mẫu × cửa sổ 8).
-const TILE: usize = 512;
+/// Cạnh ô xử lý (thử lần lượt khi GPU thiếu bộ nhớ) và lề chồng. SCUNet cần cạnh là bội của 64
+/// (3 lần giảm mẫu × cửa sổ 8). Ô 512 cần khoảng 2,5 GB VRAM; ô 256 chậm hơn ~35% (lề chồng
+/// chiếm nhiều hơn) nhưng vẫn nhanh hơn CPU cả chục lần.
+const TILES: [usize; 3] = [512, 384, 256];
 const MARGIN: usize = 32;
 
 /// Khử nhiễu ảnh Rec.2020 tuyến tính tại chỗ. `strength` 0..1 (trộn với ảnh gốc).
@@ -904,6 +957,7 @@ const MARGIN: usize = 32;
 /// lớn nhất, mã hoá gamma (giữ gam màu Rec.2020: mô hình không phụ thuộc nhiều vào hệ màu),
 /// chạy theo ô có lề chồng, rồi giải mã ngược. Điểm vượt mức trắng giữ nguyên.
 pub fn denoise_image(img: &mut LinearImage, strength: f32, prog: &Progress, from: f32, to: f32) -> Result<()> {
+    retry_gpu();
     let (w, h) = (img.width as usize, img.height as usize);
     let mut mx: Vec<f32> = img.data.par_chunks(3 * 5).map(|p| p[0].max(p[1]).max(p[2])).collect();
     let k = (mx.len() as f64 * 0.9995) as usize;
@@ -916,10 +970,62 @@ pub fn denoise_image(img: &mut LinearImage, strength: f32, prog: &Progress, from
     drop(mx);
     let inv = 1.0 / white;
     let enc: Vec<f32> = img.data.par_iter().map(|v| oetf((v * inv).min(1.0))).collect();
-    let core = TILE - 2 * MARGIN;
+    let mut out = enc.clone();
+    let mut tiles = TILES.iter().copied().peekable();
+    loop {
+        let tile = tiles.next().unwrap_or(TILES[0]);
+        // Ô nhỏ nhất vẫn thiếu bộ nhớ: lùi về CPU, với ô lớn nhất (CPU không thiếu bộ nhớ).
+        let last = tiles.peek().is_none();
+        match denoise_tiles(&enc, &mut out, w, h, tile, false, prog, from, to) {
+            Err(e) if is_oom(&e) && !last => {
+                log::warn!("khử nhiễu: GPU thiếu bộ nhớ với ô {tile}, thử ô nhỏ hơn");
+                *LOADED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+            Err(e) if is_oom(&e) => {
+                log::warn!("khử nhiễu: GPU thiếu bộ nhớ cả với ô {tile}, chạy CPU");
+                *LOADED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                denoise_tiles(&enc, &mut out, w, h, TILES[0], true, prog, from, to)?;
+                break;
+            }
+            r => {
+                r?;
+                break;
+            }
+        }
+    }
+    prog_step(prog, 1, 1, from, to)?;
+    img.data.par_chunks_mut(3).zip(enc.par_chunks(3)).zip(out.par_chunks(3)).for_each(|((p, e), d)| {
+        // Gần mức trắng: giảm dần tác dụng, điểm cháy giữ nguyên.
+        let m = p[0].max(p[1]).max(p[2]) * inv;
+        let s = strength * (1.0 - masks::smoothstep(0.92, 1.0, m));
+        if s <= 0.0 {
+            return;
+        }
+        for c in 0..3 {
+            let v = e[c] + s * (d[c].clamp(0.0, 1.0) - e[c]);
+            p[c] = eotf(v) * white;
+        }
+    });
+    Ok(())
+}
+
+/// Chạy mô hình theo ô cạnh `tile` (lề chồng `MARGIN`) trên ảnh đã mã hoá `enc`, ghi vào `out`.
+/// `cpu_fallback`: xem `run`.
+#[allow(clippy::too_many_arguments)]
+fn denoise_tiles(
+    enc: &[f32],
+    out: &mut [f32],
+    w: usize,
+    h: usize,
+    tile: usize,
+    cpu_fallback: bool,
+    prog: &Progress,
+    from: f32,
+    to: f32,
+) -> Result<()> {
+    let core = tile - 2 * MARGIN;
     let (nx, ny) = (w.div_ceil(core), h.div_ceil(core));
     let total = nx * ny;
-    let mut out = enc.clone();
     for ty in 0..ny {
         for tx in 0..nx {
             let done = ty * nx + tx;
@@ -953,7 +1059,7 @@ pub fn denoise_image(img: &mut LinearImage, strength: f32, prog: &Progress, from
                     }
                 }
             }
-            let (_, res) = run(&DENOISE, [1, 3, ih, iw], input)?;
+            let (_, res) = run(&DENOISE, [1, 3, ih, iw], input, cpu_fallback)?;
             for y in cy0..cy1 {
                 let ly = y - cy0 + MARGIN;
                 for x in cx0..cx1 {
@@ -966,19 +1072,6 @@ pub fn denoise_image(img: &mut LinearImage, strength: f32, prog: &Progress, from
             }
         }
     }
-    prog_step(prog, total, total, from, to)?;
-    img.data.par_chunks_mut(3).zip(enc.par_chunks(3)).zip(out.par_chunks(3)).for_each(|((p, e), d)| {
-        // Gần mức trắng: giảm dần tác dụng, điểm cháy giữ nguyên.
-        let m = p[0].max(p[1]).max(p[2]) * inv;
-        let s = strength * (1.0 - masks::smoothstep(0.92, 1.0, m));
-        if s <= 0.0 {
-            return;
-        }
-        for c in 0..3 {
-            let v = e[c] + s * (d[c].clamp(0.0, 1.0) - e[c]);
-            p[c] = eotf(v) * white;
-        }
-    });
     Ok(())
 }
 

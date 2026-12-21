@@ -131,7 +131,18 @@ button.link:hover { color: var(--text); background: none; }
   display: grid; place-items: center; font-size: 11px; color: var(--muted); cursor: pointer;
 }
 .thumb.active { border-color: var(--accent); color: var(--text); }
-.status { display: flex; justify-content: space-between; padding: 3px 12px; font-size: 11px; color: var(--muted); border-top: 1px solid #222; }
+.status { display: flex; justify-content: space-between; gap: 16px; padding: 3px 12px; font-size: 11px; color: var(--muted); border-top: 1px solid #222; }
+/* Một dòng: thông báo dài (lỗi thư viện) cắt bớt, rê chuột xem đủ. */
+.status > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#status-backend { flex-shrink: 0; }
+/* Thanh trượt trong hộp thoại (mức khử nhiễu, chất lượng…): cùng kiểu thanh trượt của app. */
+dialog input[type=range] { height: 14px; margin: 0; appearance: none; background: transparent; }
+dialog input[type=range]::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: #55555c; }
+dialog input[type=range]::-webkit-slider-thumb {
+  appearance: none; width: 12px; height: 12px; border-radius: 50%; margin-top: -4.5px;
+  background: #e6e6ea; border: 1px solid #222;
+}
+dialog input[type=range]:disabled { opacity: 0.5; }
 
 /* Lớp chi tiết từ ảnh gốc (xem 100%), đặt bằng transform giống #canvas. */
 #detail {
@@ -173,8 +184,13 @@ button.link:hover { color: var(--text); background: none; }
 .row-buttons { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
 .row-buttons button { padding: 4px 9px; }
 select {
-  background: #3a3a40; color: var(--text); border: 1px solid #4a4a50; border-radius: 4px; padding: 4px 6px; font: inherit;
+  /* Tự vẽ: WebKitGTK (Linux) bỏ qua màu nền của select kiểu hệ thống, hiện ô sáng giữa giao diện tối. */
+  -webkit-appearance: none; appearance: none; color-scheme: dark;
+  background: #3a3a40 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23a0a0a8'/%3E%3C/svg%3E") no-repeat right 8px center;
+  color: var(--text); border: 1px solid #4a4a50; border-radius: 4px; padding: 4px 24px 4px 6px; font: inherit;
 }
+select:disabled { opacity: 0.5; }
+select option { background: #2a2a2f; color: var(--text); }
 .field { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; margin-top: 8px; }
 .wide-select { width: 100%; margin-bottom: 4px; }
 .learn-row { display: flex; gap: 6px; margin-top: 6px; }
@@ -409,3 +425,5 @@ button.wide { width: 100%; }
 .ai-packs li .hint-inline { float: none; margin-left: 6px; }
 #ai-items .hint-inline { float: none; margin-left: 4px; }
 #btn-ai-denoise { margin-top: 8px; }
+/* Ô ngày trống: WebKitGTK hiện ngày hôm nay như giá trị thật; làm mờ để không tưởng đang lọc. */
+input[type=date]:invalid::-webkit-datetime-edit { color: #6b6b73; }
