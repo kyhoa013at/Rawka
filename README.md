@@ -14,7 +14,11 @@ trong file sidecar `<tên ảnh>.rawka.json` đặt cạnh file RAW.
 > sidecar, preset áp cho nhiều ảnh, sao chép/dán/đồng bộ thiết lập, tự động tông và cân trắng, snapshot, bản sao ảo, khôi phục vùng cháy, hồ sơ màu DCP, xuất JPEG / TIFF 16-bit
 > (sRGB, Display P3, Adobe RGB, ProPhoto; thu nhỏ; hàng loạt), thư viện ảnh (duyệt thư mục, catalog
 > SQLite tìm trên nhiều thư mục, thumbnail áp chỉnh sửa, sao, nhãn màu, cờ chọn/loại, đọc sao từ XMP
-> và máy ảnh, lọc; phím G/D chuyển Thư viện/Chỉnh sửa). Xem [docs/ROADMAP.md](docs/ROADMAP.md).
+> và máy ảnh, lọc; phím G/D chuyển Thư viện/Chỉnh sửa), Texture/Clarity/Dehaze, Color Grading,
+> Calibration, tối góc sau cắt, hạt film, Upright, sửa ống kính thủ công, khử viền màu, xoá vết
+> (Heal/Clone), so sánh trước/sau, từ khoá, lọc EXIF, bộ sưu tập, watermark và mẫu tên file khi
+> xuất, ghép HDR và panorama ra DNG, AI chạy trên máy (mặt nạ chủ thể, khử nhiễu AI, ưu tiên GPU).
+> Xem [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Kiến trúc
 
@@ -100,6 +104,31 @@ trên GPU. Không có GPU thì tự chuyển sang đường CPU (rayon). Test `c
 **Xem 100%**: khi phóng to quá độ phân giải của ảnh xem trước, giao diện xin lệnh
 `render_region` cho đúng vùng đang nhìn thấy (đã làm tròn theo lưới 16 px) và phủ lên trên; 100%
 nghĩa là một điểm ảnh gốc trên một điểm màn hình thật (đã tính `devicePixelRatio`).
+
+### Ghép ảnh và DNG
+
+`merge.rs` gộp các ảnh chọn trong Thư viện, kết quả là một **DNG tuyến tính** (`dng.rs`: LinearRaw
+16-bit, ColorMatrix1, AsShotNeutral, BaselineExposure, EXIF) đặt cạnh ảnh đầu tiên kèm sidecar
+chỉnh sẵn, nên chỉnh tiếp như một file RAW (Lensfun và hồ sơ DCP vẫn tìm được theo máy/ống kính).
+
+- **HDR**: căn chỉnh bằng bitmap ngưỡng trung vị (MTB), tỉ lệ phơi sáng ước lượng từ dữ liệu, phát
+  hiện cháy trong không gian máy ảnh, trộn theo trọng số và khử bóng ma theo khung tham chiếu.
+- **Panorama**: góc Harris + mô tả mảng, RANSAC homography, ước lượng tiêu cự, tinh chỉnh chung
+  (Levenberg–Marquardt) phép quay và tiêu cự, nắn thẳng, bù sáng, chiếu trụ/cầu/phối cảnh, trộn mềm,
+  tự cắt viền trống.
+
+### AI chạy trên máy
+
+`ai.rs` dùng ONNX Runtime nạp động (crate `ort`). Ảnh không rời khỏi máy. Lần đầu dùng, Rawka hỏi
+rồi tải vào `<thư mục dữ liệu>/ai` (kiểm SHA-256):
+
+- **Gói chạy**, chọn theo máy: Linux + card NVIDIA → ONNX Runtime GPU 1.23.2 với CUDA 12/cuDNN 9
+  (thư viện phân phối lại của NVIDIA, ~1,9 GB, nạp trước nên không cần `LD_LIBRARY_PATH`);
+  Windows → DirectML; macOS → CoreML; còn lại → CPU (dùng luôn ONNX Runtime của hệ thống nếu có).
+  GPU lỗi thì tự chạy CPU; Cài đặt AI cho biết thiết bị đang dùng và xoá gói được.
+- **Mô hình**: IS-Net "general use" (Apache-2.0) cho **mặt nạ Chủ thể**; SCUNet "real PSNR"
+  (Apache-2.0) cho **Khử nhiễu AI**, tạo `<tên>-Denoise.dng` mang theo chỉnh sửa của ảnh gốc.
+  Đo trên RTX 3050 Laptop: ~3,3 s/megapixel (ảnh 24 MP ~85 s); CPU 8 nhân: ~38 s/megapixel.
 
 ### Sidecar, lịch sử, preset
 
@@ -194,6 +223,16 @@ cargo run --release -p rawka-engine --example develop -- ANH.NEF ra.jpg --ev 0.5
   --nr-luma 30 --angle 2 --crop 0.1,0.1,0.8,0.8 --demosaic rcd --crop100 vung_100.png
 ```
 
+Ghép ảnh, khử nhiễu AI và cài gói AI từ dòng lệnh (mô hình lấy từ `RAWKA_MODELS_DIR`):
+
+```bash
+cargo run --release -p rawka-engine --example merge -- hdr ra-HDR.dng A.ARW B.ARW C.ARW
+cargo run --release -p rawka-engine --example merge -- pano ra-Pano.dng 1.ARW 2.ARW 3.ARW   # pano-sph, pano-persp
+RAWKA_MODELS_DIR=~/rawka-ai cargo run --release -p rawka-engine --example merge -- denoise ANH.ARW 60
+RAWKA_MODELS_DIR=~/rawka-ai cargo run --release -p rawka-engine --example aiinstall -- cuda
+cargo run --release -p rawka-engine --example synth -- hdr|pano ANH.ARW thu_muc   # tạo bộ ảnh thử
+```
+
 Kiểm thử:
 
 ```bash
@@ -208,6 +247,9 @@ Biến môi trường:
 - `RAWKA_CPU=1`: buộc xem trước bằng CPU.
 - `WGPU_BACKEND=vulkan|metal|dx12|gl`: chọn backend GPU. Mặc định Rawka ưu tiên Vulkan/Metal/DX12
   và chỉ thử OpenGL khi không có backend nào trong số đó.
+- `RAWKA_MODELS_DIR`: thư mục mô hình/gói AI cho công cụ dòng lệnh và kiểm thử (ứng dụng dùng
+  `<thư mục dữ liệu>/ai`). Có mô hình thì kiểm thử khử nhiễu chạy thật, không thì bỏ qua.
+- `ORT_DYLIB_PATH`: dùng một thư viện ONNX Runtime cụ thể (khi chưa cài gói chạy).
 - `RUST_LOG=debug`: xem log chi tiết (mặc định log nội bộ của wgpu bị lọc từ mức warn).
 
 ## Phím tắt
@@ -224,6 +266,10 @@ Biến môi trường:
 | `R` | Bật/tắt công cụ cắt & xoay (`Enter`/`Esc` để xong) |
 | `Ctrl/⌘ + [` / `]` | Xoay trái / phải 90° |
 | `Ctrl/⌘ + Z` / `Ctrl/⌘ + Shift + Z` | Lùi / tiến trong lịch sử |
+| `Q` | Bật/tắt công cụ xoá vết (`[` `]` đổi cỡ, `Delete` xoá vết đang chọn) |
+| `Y` | So sánh trước/sau (tắt → chia đôi → cạnh nhau) |
+| `K` (Thư viện) | Gõ từ khoá cho ảnh đã chọn |
+| `B` (Thư viện) | Thêm ảnh đã chọn vào bộ sưu tập dùng gần nhất |
 | nhấp đúp thanh trượt | Đặt lại giá trị đó |
 
 ## Giấy phép
@@ -232,3 +278,7 @@ Chưa chọn giấy phép. Lưu ý: LibRaw (LGPL-2.1/CDDL) và Lensfun (LGPL-3) 
 phần mềm đóng nguồn khi link đúng cách. RCD trong `core/src/demosaic_rcd.cpp` là cài đặt riêng,
 viết lại từ mô tả thuật toán, không chép mã GPL. AMaZE chưa có: các bản cài đặt hiện có
 (RawTherapee/darktable) đều GPL-3, mượn mã đó thì toàn bộ ứng dụng phải theo GPL-3.
+
+Mô hình AI và thư viện chạy không đi kèm bản cài, chỉ tải khi người dùng đồng ý: IS-Net (DIS,
+Apache-2.0, bản ONNX của rembg), SCUNet (Apache-2.0, bản ONNX của Heliosoph/scunet-onnx), ONNX
+Runtime (MIT), CUDA/cuDNN (giấy phép phân phối lại của NVIDIA), DirectML (giấy phép Microsoft).

@@ -78,6 +78,24 @@
   dùng chung đường đi với ảnh thường; chỉ chỗ đọc dữ liệu ảnh đổi về file gốc. Thumbnail gốc dùng
   chung bộ đệm.
 
+## Đã có (v0.7)
+
+- **Chỉnh cơ bản nâng cao**: Texture, Clarity, Dehaze (ước lượng ánh sáng khí quyển); Color
+  Grading (vùng tối/trung/sáng + toàn cục, hoà trộn, cân bằng); Calibration (sắc/bão hoà của ba
+  màu cơ bản, tint vùng tối).
+- **Hiệu ứng**: tối góc sau khi cắt (theo khung đã cắt), hạt film (cỡ, độ thô).
+- **Ống kính**: Upright (Tự động/Cân bằng/Dọc/Đầy đủ: phát hiện đoạn thẳng bằng Hough, chỉ sửa
+  khi đủ tin cậy), phối cảnh thủ công, sửa méo/tối góc thủ công, khử viền tím/xanh theo dải sắc.
+- **Xoá vết**: Heal (dán + nghiệm Poisson rời rạc ở viền) và Clone, tự tìm nguồn lấy mẫu.
+- **So sánh trước/sau**: chia đôi có thanh kéo, cạnh nhau; phóng to/kéo đồng bộ.
+- **Thư viện**: từ khoá (đọc/ghi `dc:subject` trong XMP), lọc EXIF (máy, ống kính, ISO, khẩu,
+  tiêu cự, ngày), bộ sưu tập; catalog lên schema 2.
+- **Xuất**: watermark chữ/ảnh (9 vị trí, cỡ theo cạnh ngắn, độ mờ, bóng), mẫu tên file
+  (`{name}`, `{date}`, `{seq:3}`, `{camera}`, `{iso}`…).
+- **Ghép HDR và panorama** ra DNG tuyến tính 16-bit (xem README).
+- **AI chạy trên máy** (ONNX Runtime): mặt nạ Chủ thể (IS-Net), Khử nhiễu AI (SCUNet) ra DNG;
+  gói chạy tải khi cần, ưu tiên GPU (CUDA/DirectML/CoreML), tự quay về CPU.
+
 ## Tiếp theo (gợi ý theo thứ tự)
 
 1. **Demosaic**: AMaZE (cần cài đặt riêng vì bản có sẵn là GPL-3); demosaic X-Trans riêng.
@@ -87,11 +105,14 @@
    preset lưu cân trắng tuyệt đối (K) thay vì độ lệch.
 3. **Vùng cháy**: khôi phục cả chỗ ba kênh đều cháy (lan sắc độ/độ sáng từ viền vào, inpainting
    theo đoạn), thay vì chỉ dùng sắc độ trung bình.
-4. **Thêm công cụ**: vùng sáng/tối cục bộ (local tone mapping), clarity/texture; mặt nạ: chọn chủ
-   thể/người (cần mô hình ONNX), dải màu, độ nét/khử mờ cục bộ.
+4. **Thêm công cụ**: vùng sáng/tối cục bộ (local tone mapping); mặt nạ: dải màu, nhiều người
+   (tách từng người/da/tóc), độ nét/khử mờ cục bộ.
+   AI: thử gói DirectML/CoreML trên máy thật (mới kiểm trên Linux + NVIDIA); khử nhiễu trên dữ
+   liệu Bayer trước demosaic; mô hình nhẹ hơn cho máy chỉ có CPU.
+   Panorama: chiếu lại nhiều hàng lớn hơn bộ nhớ (ghép theo ô), trộn đa dải (multi-band).
    Học màu: chọn ảnh mẫu ngay trong Thư viện; học "phong cách riêng" từ các ảnh đã chỉnh.
 5. **Hiển thị trực tiếp trên surface wgpu** (không đọc ngược RGBA về CPU); chạy cả vùng 100% trên GPU.
-6. **Thư viện ảnh**: bộ sưu tập ảo, từ khoá; theo dõi thư mục (tự quét khi file đổi); dọn bộ đệm
+6. **Thư viện ảnh**: bộ sưu tập thông minh (theo điều kiện), cây từ khoá; theo dõi thư mục (tự quét khi file đổi); dọn bộ đệm
    thumbnail cũ.
 7. **Bộ nhớ**: lưu ảnh làm việc dạng f16 hoặc theo ô để xử lý ảnh 60–100 MP (khi đó xuất hàng loạt
    có thể chạy nhiều ảnh hơn cùng lúc).
