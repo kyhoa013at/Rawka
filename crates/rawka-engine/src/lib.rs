@@ -812,6 +812,18 @@ pub struct ExportSource {
     pub photo: exif::PhotoMeta,
 }
 
+/// Ngày chụp (EXIF "YYYY:MM:DD hh:mm:ss", giờ địa phương) sớm nhất trong các ảnh: cho file ghép
+/// / khử nhiễu, để thư viện lọc và sắp theo ngày như ảnh gốc.
+pub(crate) fn shot_datetime<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<String> {
+    paths
+        .into_iter()
+        .filter_map(|p| vcopy::raw_file(p).to_str().and_then(|s| rawka_sys::read_info(s).ok()))
+        .map(|i| i.timestamp)
+        .filter(|t| *t > 0)
+        .min()
+        .and_then(rawka_sys::local_datetime)
+}
+
 /// Thông tin chụp của ảnh `path` cho file xuất: từ metadata giải mã, ngày chụp đọc nhanh từ file,
 /// sao/nhãn đang hiển thị trong thư viện.
 fn photo_meta(path: &Path, meta: &Metadata) -> exif::PhotoMeta {

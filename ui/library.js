@@ -917,9 +917,16 @@ window.Library = (() => {
     const str = (id, key) => { $(id).onchange = (e) => { lib.filter.ex[key] = e.target.value; renderExifOptions(); refreshView(); }; };
     str('lf-camera', 'camera'); str('lf-lens', 'lens'); str('lf-keyword', 'keyword');
     str('lf-date-from', 'dateFrom'); str('lf-date-to', 'dateTo');
+    // Ô ngày trống của WebKitGTK hiện sẵn ngày hôm nay, trông như đang lọc: để ô là chữ (hiện
+    // gợi ý "từ ngày") và chỉ đổi sang ô chọn ngày khi được bấm vào hoặc đã có giá trị.
+    for (const el of document.querySelectorAll('.lf-date')) {
+      el.addEventListener('focus', () => { el.type = 'date'; });
+      el.addEventListener('blur', () => { if (!el.value) el.type = 'text'; });
+    }
     $('lf-clear').onclick = () => {
       lib.filter.ex = { ...EXIF_FILTER_DEFAULT };
       for (const id of ['lf-iso-min', 'lf-iso-max', 'lf-focal-min', 'lf-focal-max', 'lf-f-min', 'lf-f-max', 'lf-date-from', 'lf-date-to']) $(id).value = '';
+      for (const el of document.querySelectorAll('.lf-date')) el.type = 'text';
       renderExifOptions();
       refreshView();
     };

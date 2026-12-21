@@ -1098,7 +1098,7 @@ pub fn denoise_to_dng(path: &Path, strength: f32, prog: &Progress) -> Result<Mer
     let out = merge::output_path(path, "Denoise");
     let start = crate::params::EditParams { nr_luma: 0.0, nr_chroma: 0.0, ..params };
     let (w, h) = (img.width, img.height);
-    let exposure = merge::finish(img.data, w, h, &meta, &out, start, prog)?;
+    let exposure = merge::finish(img.data, w, h, &meta, &[path], &out, start, prog)?;
     Ok(MergeResult { path: out.to_string_lossy().into_owned(), width: w, height: h, exposure, ms: t0.elapsed().as_millis() })
 }
 

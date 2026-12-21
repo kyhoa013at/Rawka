@@ -425,5 +425,4 @@ button.wide { width: 100%; }
 .ai-packs li .hint-inline { float: none; margin-left: 6px; }
 #ai-items .hint-inline { float: none; margin-left: 4px; }
 #btn-ai-denoise { margin-top: 8px; }
-/* Ô ngày trống: WebKitGTK hiện ngày hôm nay như giá trị thật; làm mờ để không tưởng đang lọc. */
-input[type=date]:invalid::-webkit-datetime-edit { color: #6b6b73; }
+.lf-date { width: 118px; }

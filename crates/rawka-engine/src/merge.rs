@@ -83,7 +83,7 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn dng_meta(m: &Metadata, baseline_ev: f32) -> DngMeta {
+fn dng_meta(m: &Metadata, baseline_ev: f32, datetime: Option<String>) -> DngMeta {
     DngMeta {
         make: m.make.clone(),
         model: m.model.clone(),
@@ -92,7 +92,7 @@ fn dng_meta(m: &Metadata, baseline_ev: f32) -> DngMeta {
         shutter_s: m.shutter_s,
         aperture: m.aperture,
         focal_mm: m.focal_mm,
-        datetime: None,
+        datetime,
         xyz_to_cam: m.xyz_to_cam,
         wb_as_shot: m.wb_as_shot,
         baseline_ev,
@@ -114,11 +114,17 @@ pub fn output_path(first: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Ghi DNG (từ ảnh Rec.2020 tuyến tính đã cân trắng của khung tham chiếu) và sidecar.
+fn path_refs(paths: &[PathBuf]) -> Vec<&Path> {
+    paths.iter().map(PathBuf::as_path).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn finish(
     mut rgb: Vec<f32>,
     w: u32,
     h: u32,
     reference: &Metadata,
+    sources: &[&Path],
     out: &Path,
     mut params: EditParams,
     prog: &Progress,
@@ -129,7 +135,7 @@ pub(crate) fn finish(
     let scale = dng::white_scale(&rgb, &reference.wb_as_shot, 0.99999);
     // Ảnh đọc lại = (giá trị / scale) qua cùng ma trận: bù log2(scale) EV để sáng như gốc.
     let ev = scale.log2();
-    dng::write_linear_dng(out, w, h, &rgb, scale, &dng_meta(reference, ev))?;
+    dng::write_linear_dng(out, w, h, &rgb, scale, &dng_meta(reference, ev, crate::shot_datetime(sources.iter().copied())))?;
     params.exposure = (params.exposure + ev).clamp(-5.0, 5.0);
     crate::params::save_sidecar(out, &params.sanitized())?;
     Ok(params.exposure)
@@ -402,7 +408,7 @@ pub fn merge_hdr(paths: &[PathBuf], opts: HdrOptions, out: &Path, prog: &Progres
     drop(frames);
     // Gợi ý chỉnh ban đầu: kéo vùng sáng xuống, nâng vùng tối (dải tương phản rộng).
     let start = EditParams { highlights: -50.0, shadows: 30.0, ..Default::default() };
-    let exposure = finish(outv, ow as u32, oh as u32, &reference, out, start, prog)?;
+    let exposure = finish(outv, ow as u32, oh as u32, &reference, &path_refs(paths), out, start, prog)?;
     Ok(MergeResult {
         path: out.to_string_lossy().into_owned(),
         width: ow as u32,
@@ -1267,7 +1273,7 @@ pub fn merge_panorama(paths: &[PathBuf], opts: PanoOptions, out: &Path, prog: &P
     };
     // Đã sửa ống kính khi ghép: tắt sửa lần nữa cho file mới.
     let start = EditParams { lens_correction: !opts.lens_correction, ..Default::default() };
-    let exposure = finish(rgb, cw as u32, ch as u32, &reference_meta, out, start, prog)?;
+    let exposure = finish(rgb, cw as u32, ch as u32, &reference_meta, &path_refs(paths), out, start, prog)?;
     Ok(MergeResult {
         path: out.to_string_lossy().into_owned(),
         width: cw as u32,

@@ -201,6 +201,7 @@ mod tests {
             model: "Test".into(),
             xyz_to_cam: std::array::from_fn(|k| x2c[k / 3][k % 3] as f32),
             wb_as_shot: wb,
+            datetime: Some("2024:05:17 14:03:21".into()),
             ..Default::default()
         };
         rec2020_to_camera(&mut img, &cam_to_2020, &wb);
@@ -210,6 +211,9 @@ mod tests {
         let p = dir.join("t.dng");
         write_linear_dng(&p, w, h, &img, top, &meta).unwrap();
         let (back, m) = rawka_sys::decode_file(p.to_str().unwrap(), Default::default()).unwrap();
+        // Ngày chụp đọc lại được: thư viện lọc / sắp theo ngày cho file ghép.
+        let info = rawka_sys::read_info(p.to_str().unwrap()).unwrap();
+        assert_eq!(rawka_sys::local_datetime(info.timestamp).as_deref(), Some("2024:05:17 14:03:21"));
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!((back.width, back.height), (w, h));
         assert_eq!(m.make, "Rawka");
